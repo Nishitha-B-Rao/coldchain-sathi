@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Volume2,
   VolumeX,
+  XCircle,
 } from 'lucide-react';
 import type {
   PendingConfirmation,
@@ -48,6 +49,7 @@ interface DockSupervisorPanelProps {
   onScanCurrentFrame: (jpegDataUrl: string) => void;
   onSendTextTurn: (text: string) => void;
   onManualConfirm: () => void;
+  onManualCancel: () => void;
   onRunGuidedStep: (step: 'detect_and_stage' | 'confirm_and_execute', currentFrame: string | null) => void;
 }
 
@@ -75,6 +77,7 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
   onScanCurrentFrame,
   onSendTextTurn,
   onManualConfirm,
+  onManualCancel,
   onRunGuidedStep,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -84,6 +87,7 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
   const activeStreamRef = useRef<MediaStream | null>(null);
 
   const [isCameraOn, setIsCameraOn] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [uploadedPhotoUrl, setUploadedPhotoUrl] = useState<string | null>(null);
@@ -104,15 +108,20 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
   }, []);
 
   const startWebcam = useCallback(
-    async (deviceIdOverride?: string) => {
+    async (deviceIdOverride?: string, facingOverride?: 'environment' | 'user') => {
       setCameraError(null);
       setUploadedPhotoUrl(null);
       stopWebcam();
 
       try {
+        const isMobileDevice = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent);
+        const targetFacing = facingOverride ?? facingMode;
         const targetDeviceId = deviceIdOverride ?? selectedDeviceId;
-        const videoConstraints: MediaTrackConstraints = targetDeviceId
+
+        const videoConstraints: MediaTrackConstraints = targetDeviceId && !facingOverride
           ? { deviceId: { exact: targetDeviceId }, width: { ideal: 960 }, height: { ideal: 540 } }
+          : isMobileDevice || facingOverride
+          ? { facingMode: { ideal: targetFacing }, width: { ideal: 960 }, height: { ideal: 540 } }
           : { width: { ideal: 960 }, height: { ideal: 540 } };
 
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -253,7 +262,7 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
 
   const showRedExcursionAlert =
     hasActiveExcursion ||
-    pendingConfirmation !== null ||
+    (pendingConfirmation !== null && pendingConfirmation.status !== 'CANCELLED') ||
     visionResult?.is_excursion === true ||
     activeShipment?.status === 'EXCURSION';
 
@@ -312,6 +321,22 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
             <Camera className="h-3.5 w-3.5" />
             <span>{isCameraOn ? 'Webcam Live' : 'Start Cam'}</span>
           </button>
+
+          {isCameraOn && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = facingMode === 'environment' ? 'user' : 'environment';
+                setFacingMode(next);
+                setSelectedDeviceId('');
+                startWebcam('', next);
+              }}
+              className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              title="Switch front / back phone camera"
+            >
+              <span>Flip Cam</span>
+            </button>
+          )}
 
           <input
             ref={fileInputRef}
@@ -617,6 +642,8 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
             ? 'border-amber-500 bg-amber-500/10 shadow-md shadow-amber-500/10'
             : pendingConfirmation?.status === 'CONFIRMED_AND_EXECUTED'
             ? 'border-emerald-500/40 bg-emerald-500/10'
+            : pendingConfirmation?.status === 'CANCELLED'
+            ? 'border-rose-500/40 bg-rose-500/10'
             : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
         }`}
       >
@@ -624,6 +651,8 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
           <div className="flex items-center gap-2">
             {pendingConfirmation?.status === 'CONFIRMED_AND_EXECUTED' ? (
               <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+            ) : pendingConfirmation?.status === 'CANCELLED' ? (
+              <XCircle className="h-4 w-4 text-rose-500" />
             ) : (
               <ShieldAlert
                 className={`h-4 w-4 ${
@@ -642,6 +671,8 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
                 ? 'bg-amber-500 text-slate-950 animate-pulse'
                 : pendingConfirmation?.status === 'CONFIRMED_AND_EXECUTED'
                 ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                : pendingConfirmation?.status === 'CANCELLED'
+                ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
                 : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
             }`}
           >
@@ -649,6 +680,8 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
               ? 'LISTENING FOR CONFIRMATION...'
               : pendingConfirmation?.status === 'CONFIRMED_AND_EXECUTED'
               ? 'CONFIRMED & EXECUTED'
+              : pendingConfirmation?.status === 'CANCELLED'
+              ? 'CANCELLED — NO WRITES'
               : '100% GATED WRITES'}
           </span>
         </div>
@@ -660,14 +693,13 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
             </p>
             <ul className="text-xs space-y-1 text-slate-600 dark:text-slate-300 font-mono">
               <li>
-                1. Log Excursion ({pendingConfirmation.detected_temp_c}°C,{' '}
-                {pendingConfirmation.duration_mins}m) + SHA-256 Camera Snapshot
+                1. Incident to Log: {pendingConfirmation.detected_temp_c}°C ({pendingConfirmation.duration_mins}m) + SHA-256 Camera Snapshot
               </li>
               <li>
-                2. Reserve {pendingConfirmation.target_bay_id} for {pendingConfirmation.shipment_id}
+                2. Bay to Reserve: {pendingConfirmation.target_bay_id} for {pendingConfirmation.shipment_id}
               </li>
               <li>
-                3. Alert QA Officer citing {pendingConfirmation.sop_id} (PENDING_QA_DISPOSITION)
+                3. QA Notification: Cite {pendingConfirmation.sop_id} (PENDING_QA_DISPOSITION)
               </li>
             </ul>
 
@@ -681,6 +713,16 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>Say &ldquo;Haudu / Confirm&rdquo; or Click to Confirm</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onManualCancel}
+                  disabled={isWalkthroughBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 transition disabled:opacity-50"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
                 </button>
               </div>
             )}

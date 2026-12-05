@@ -245,7 +245,14 @@ def ensure_seeded(db: ColdChainDatabase | None = None, force_reset_logs: bool = 
     existing_count, existing_models = target_db.count_sops_and_models()
     needs_live_reembed = bool(settings.gemini_api_key) and ("deterministic-local-768" in existing_models)
 
-    if existing_count == len(SEED_SOPS) and not needs_live_reembed and not force_reset_logs:
+    if existing_count == len(SEED_SOPS) and not needs_live_reembed:
+        if force_reset_logs:
+            target_db.upsert_seed_data(
+                shipments=SEED_SHIPMENTS,
+                cold_bays=SEED_COLD_BAYS,
+                sops_with_embeddings=[],
+                reset_operational_logs=True,
+            )
         return {
             "seeded": False,
             "db_backend": target_db.backend_mode,

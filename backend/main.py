@@ -265,8 +265,30 @@ async def analyze_camera_frame(req: AnalyzeFrameRequest) -> dict[str, Any]:
         "vision_model": parsed.get("vision_model", "gemini-2.5-flash"),
     }
 
-    await hub.broadcast({"type": "vision_detected", "vision": result})
-    return result
+    if detected_temp_c is not None or seal_cond == "DAMAGED":
+        ship_id = matched_shipment["shipment_id"] if matched_shipment else req.active_shipment_id
+        temp_label = f"Temperature detected at {detected_temp_c:.1f}°C" if detected_temp_c is not None else "Cargo seal alert"
+        if seal_cond == "DAMAGED" and detected_temp_c is not None:
+            temp_label += " (Seal: DAMAGED)"
+        db.append_timeline_event(
+            shipment_id=ship_id,
+            stage="VISION_DETECTED",
+            title=temp_label,
+            detail=result["visual_summary"],
+        )
+
+    snapshot = db.get_dashboard_snapshot()
+    await hub.broadcast({"type": "vision_detected", "vision": result, "snapshot": snapshot})
+    return {**result, "snapshot": snapshot}
+
+
+@app.post("/api/cancel-confirmation")
+async def cancel_confirmation_endpoint() -> dict[str, Any]:
+    db = get_db()
+    cancelled = _DEMO_SESSION_STATE.cancel_pending(db, "Supervisor cancelled staged actions")
+    snapshot = db.get_dashboard_snapshot()
+    await hub.broadcast({"type": "pending_confirmation", "pending": cancelled, "snapshot": snapshot})
+    return {"status": "cancelled", "pending": cancelled, "snapshot": snapshot}
 
 
 @app.post("/api/demo-walkthrough")
@@ -286,6 +308,12 @@ async def execute_real_tool_walkthrough(req: WalkthroughStepRequest) -> dict[str
         _DEMO_SESSION_STATE.latest_frame_bytes = base64.b64decode(b64)
 
     if req.step == "detect_and_stage":
+        get_db().append_timeline_event(
+            shipment_id="Batch #402",
+            stage="VISION_DETECTED",
+            title=f"Temperature detected at {req.detected_temp_c:.1f}°C (Bay 4 • KA-19)",
+            detail=f"Cooling unit stopped {req.duration_mins} mins ago; allowed range 2–8°C.",
+        )
         _DEMO_SESSION_STATE.record_transcript(
             "Supervisor",
             f"Bay 4 alli truck KA-19 temperature {req.detected_temp_c:.0f} degree hogide, cooling {req.duration_mins} mins munche stop aaytu!",

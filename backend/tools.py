@@ -9,7 +9,8 @@ from typing import Any, Awaitable, Callable
 from google.genai import types
 
 from .db import ColdChainDatabase, get_db
-from .rag import embed_query
+from .rag import _deterministic_domain_embedding, cosine_similarity, embed_query
+from .seed import SEED_SOPS
 from .storage import save_immutable_evidence
 
 logger = logging.getLogger("coldchain.tools")
@@ -19,7 +20,7 @@ EventBroadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
 @dataclass
 class SessionToolState:
-    """Per-WebSocket session state enforcing confirmation-gated writes and tracking live evidence."""
+    """Per-WebSocket session state enforcing confirmation-gated, idempotent writes and tracking live evidence."""
 
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     latest_frame_bytes: bytes | None = None
@@ -32,6 +33,8 @@ class SessionToolState:
     pending_confirmation: dict[str, Any] | None = None
     staged_at_ts: float = 0.0
     confirmation_unlocked: bool = False
+    confirmation_logged_to_timeline: bool = False
+    executed_writes: dict[str, dict[str, Any]] = field(default_factory=dict)
     transcript_lines: list[str] = field(default_factory=list)
 
     def record_transcript(self, speaker: str, text: str) -> None:
@@ -45,18 +48,41 @@ class SessionToolState:
     def mark_user_speech_after_staging(self, transcript_hint: str = "") -> bool:
         """
         Unlocks staged write tools once the supervisor speaks after the read-back card was presented,
-        unless the supervisor explicitly cancels ('beda', 'cancel', 'stop', 'no', 'wait').
+        unless the supervisor cancels ('beda', 'cancel', 'nahi', 'stop', 'don't', 'reject').
         """
         if self.pending_confirmation is None:
             return False
+        if self.pending_confirmation.get("status") in {"CANCELLED", "CONFIRMED_AND_EXECUTED"}:
+            return self.confirmation_unlocked
+
         lowered = transcript_hint.lower()
-        negative_words = ("beda", "cancel", "don't", "do not", "stop action", "reject")
+        negative_words = ("beda", "cancel", "don't", "do not", "stop action", "reject", "nahi", "mat karo")
         if any(neg in lowered for neg in negative_words):
+            self.confirmation_unlocked = False
             return False
         if time.monotonic() - self.staged_at_ts >= 0.4:
             self.confirmation_unlocked = True
             return True
         return False
+
+    def cancel_pending(self, db: ColdChainDatabase, reason: str = "Supervisor cancelled staged actions") -> dict[str, Any] | None:
+        self.confirmation_unlocked = False
+        self.confirmation_logged_to_timeline = False
+        self.executed_writes.clear()
+        if self.pending_confirmation is None:
+            return None
+        shipment_id = str(self.pending_confirmation.get("shipment_id") or self.active_shipment_id)
+        self.pending_confirmation = {
+            **self.pending_confirmation,
+            "status": "CANCELLED",
+        }
+        db.append_timeline_event(
+            shipment_id=shipment_id,
+            stage="CONFIRMATION_CANCELLED",
+            title=f"Actions cancelled by supervisor ({shipment_id})",
+            detail=reason,
+        )
+        return self.pending_confirmation
 
     @property
     def sop_accuracy_pct(self) -> float:
@@ -185,7 +211,7 @@ async def execute_tool_call(
     broadcast_global: EventBroadcaster,
     db: ColdChainDatabase | None = None,
 ) -> dict[str, Any]:
-    """Executes one of the ColdChain Sathi tools with full DB persistence and UI event emission."""
+    """Executes one of the ColdChain Sathi tools with full DB persistence, idempotency, and UI event emission."""
     target_db = db or get_db()
 
     # ------------------------------------------------------------------
@@ -195,12 +221,19 @@ async def execute_tool_call(
         lookup = str(args.get("shipment_id_or_truck") or state.active_shipment_id)
         shipment = target_db.get_shipment(lookup)
         if not shipment:
+            await emit_session(
+                {
+                    "type": "system_warning",
+                    "code": "SHIPMENT_NOT_FOUND",
+                    "message": f"No active manifest matched '{lookup}'. Showing current hub manifest.",
+                }
+            )
             return {
                 "found": False,
                 "message": f"No shipment matched '{lookup}'. Defaulting view to active dock manifest.",
                 "available_shipments": [
                     {"shipment_id": s["shipment_id"], "truck_number": s["truck_number"], "bay_location": s["bay_location"]}
-                    for s in target_db.list_shipments()[:4]
+                    for s in target_db.list_shipments()[:6]
                 ],
             }
         state.active_shipment_id = shipment["shipment_id"]
@@ -220,12 +253,30 @@ async def execute_tool_call(
         query = str(args.get("query") or "pharmaceutical vaccine temperature excursion >8C")
         query_vec, emb_model = embed_query(query)
         matches = target_db.search_sops(query_vec, top_k=2)
+
+        # Ensure vector-space consistency if offline fallback runs against gemini-embedding-2 DB rows
+        if matches and emb_model == "deterministic-local-768" and matches[0]["embedding_model"] != "deterministic-local-768":
+            re_scored: list[dict[str, Any]] = []
+            for sop in SEED_SOPS:
+                sop_txt = f"{sop['sop_id']} | {sop['title']} | {sop['category']} | {sop['temp_scope']}\n{sop['content']}"
+                sim = cosine_similarity(query_vec, _deterministic_domain_embedding(sop_txt))
+                re_scored.append({**sop, "embedding_model": emb_model, "similarity": round(max(0.0, min(1.0, sim)), 4)})
+            re_scored.sort(key=lambda item: item["similarity"], reverse=True)
+            matches = re_scored[:2]
+
         state.total_sop_queries += 1
 
         if matches:
             top = matches[0]
             state.retrieved_sops[top["sop_id"]] = top
             state.grounded_sop_citations += 1
+            target_db.append_timeline_event(
+                shipment_id=state.active_shipment_id,
+                stage="SOP_RETRIEVED",
+                title=f"{top['sop_id']} retrieved ({round(top['similarity'] * 100, 1)}% match)",
+                detail=top["title"],
+            )
+            snapshot = target_db.get_dashboard_snapshot()
             await emit_session(
                 {
                     "type": "sop_citation",
@@ -234,6 +285,7 @@ async def execute_tool_call(
                     "top_sop": top,
                     "alternatives": matches[1:],
                     "sop_accuracy_pct": state.sop_accuracy_pct,
+                    "snapshot": snapshot,
                 }
             )
             return {
@@ -242,6 +294,14 @@ async def execute_tool_call(
                 "embedding_model": emb_model,
                 "safety_reminder": "Cite exact sop_id. Never declare cargo safe or unsafe; final disposition belongs to QA Officer.",
             }
+
+        await emit_session(
+            {
+                "type": "system_warning",
+                "code": "SOP_NOT_FOUND",
+                "message": "SOP retrieval returned no matching procedure — escalate manually to QA Officer.",
+            }
+        )
         return {"top_match": None, "message": "No matching SOP found."}
 
     # ------------------------------------------------------------------
@@ -251,6 +311,21 @@ async def execute_tool_call(
         req_range = str(args.get("required_temp_range") or "2–8°C")
         bays = target_db.check_cold_bays(req_range)
         available = [b for b in bays if b["status"] == "AVAILABLE"]
+        if not available:
+            target_db.append_timeline_event(
+                shipment_id=state.active_shipment_id,
+                stage="STORAGE_UNAVAILABLE",
+                title=f"No {req_range} backup bay available",
+                detail="Keep insulated reefer doors closed on shore power and escalate immediately to QA.",
+            )
+            await emit_session(
+                {
+                    "type": "system_warning",
+                    "code": "NO_BACKUP_BAY",
+                    "message": f"No {req_range} backup cold-storage bays are currently AVAILABLE. Keep truck sealed on shore power and escalate to QA.",
+                    "snapshot": target_db.get_dashboard_snapshot(),
+                }
+            )
         await emit_session(
             {
                 "type": "storage_checked",
@@ -261,6 +336,7 @@ async def execute_tool_call(
         return {
             "required_temp_range": req_range,
             "available_bays": available,
+            "no_storage_available": len(available) == 0,
             "all_matching_bays": bays,
         }
 
@@ -295,11 +371,21 @@ async def execute_tool_call(
         state.pending_confirmation = staged_payload
         state.staged_at_ts = time.monotonic()
         state.confirmation_unlocked = False
+        state.confirmation_logged_to_timeline = False
+        state.executed_writes.clear()
+
+        target_db.append_timeline_event(
+            shipment_id=canonical_shipment_id,
+            stage="CONFIRMATION_STAGED",
+            title=f"Awaiting supervisor confirmation ({detected_temp_c:.1f}°C • {duration_mins}m -> {target_bay_id})",
+            detail=readback_summary,
+        )
 
         await emit_session(
             {
                 "type": "pending_confirmation",
                 "pending": staged_payload,
+                "snapshot": target_db.get_dashboard_snapshot(),
             }
         )
         return {
@@ -316,35 +402,48 @@ async def execute_tool_call(
     # ------------------------------------------------------------------
     if name in {"log_excursion_event", "reserve_storage_bay", "notify_qa_manager"}:
         if not state.confirmation_unlocked:
-            # Automatically stage the pending confirmation card if the model attempted a direct write
             shipment_id = str(args.get("shipment_id") or state.active_shipment_id)
             shipment = target_db.get_shipment(shipment_id) or target_db.get_shipment("Batch #402")
+            canonical_shipment_id = shipment["shipment_id"] if shipment else shipment_id
             detected_temp_c = float(args.get("detected_temp_c") or 12.0)
             duration_mins = int(args.get("duration_mins") or 20)
             target_bay_id = str(args.get("bay_id") or "Bay B2")
             sop_id = str(args.get("sop_id") or next(iter(state.retrieved_sops.keys()), "SOP-CC-04"))
-            staged_payload = state.pending_confirmation or {
-                "shipment_id": shipment["shipment_id"] if shipment else shipment_id,
-                "truck_number": shipment["truck_number"] if shipment else "KA-19",
-                "bay_location": shipment["bay_location"] if shipment else "Bay 4",
-                "detected_temp_c": detected_temp_c,
-                "duration_mins": duration_mins,
-                "target_bay_id": target_bay_id,
-                "sop_id": sop_id,
-                "readback_summary": (
-                    f"Log {detected_temp_c:.1f}°C ({duration_mins}m) excursion with photo evidence, "
-                    f"reserve {target_bay_id}, and escalate {shipment_id} to QA ({sop_id})?"
-                ),
-                "status": "AWAITING_SPOKEN_CONFIRMATION",
-            }
-            state.pending_confirmation = staged_payload
-            if state.staged_at_ts == 0.0:
+
+            was_uninitialized = state.pending_confirmation is None or state.pending_confirmation.get("status") == "CANCELLED"
+            if was_uninitialized:
+                staged_payload = {
+                    "shipment_id": canonical_shipment_id,
+                    "truck_number": shipment["truck_number"] if shipment else "KA-19",
+                    "bay_location": shipment["bay_location"] if shipment else "Bay 4",
+                    "detected_temp_c": detected_temp_c,
+                    "duration_mins": duration_mins,
+                    "target_bay_id": target_bay_id,
+                    "sop_id": sop_id,
+                    "readback_summary": (
+                        f"Log {detected_temp_c:.1f}°C ({duration_mins}m) excursion with photo evidence, "
+                        f"reserve {target_bay_id}, and escalate {canonical_shipment_id} to QA ({sop_id})?"
+                    ),
+                    "status": "AWAITING_SPOKEN_CONFIRMATION",
+                }
+                state.pending_confirmation = staged_payload
                 state.staged_at_ts = time.monotonic()
+                state.confirmation_logged_to_timeline = False
+                state.executed_writes.clear()
+                target_db.append_timeline_event(
+                    shipment_id=canonical_shipment_id,
+                    stage="CONFIRMATION_STAGED",
+                    title=f"Write gate held — awaiting supervisor confirmation ({canonical_shipment_id})",
+                    detail=staged_payload["readback_summary"],
+                )
+            else:
+                staged_payload = state.pending_confirmation  # type: ignore[assignment]
 
             await emit_session(
                 {
                     "type": "pending_confirmation",
                     "pending": staged_payload,
+                    "snapshot": target_db.get_dashboard_snapshot(),
                 }
             )
             return {
@@ -357,13 +456,33 @@ async def execute_tool_call(
                 "staged_plan": staged_payload,
             }
 
+        # Record supervisor confirmation milestone exactly once before executing writes
+        if not state.confirmation_logged_to_timeline:
+            state.confirmation_logged_to_timeline = True
+            conf_ship = (
+                str(state.pending_confirmation.get("shipment_id"))
+                if state.pending_confirmation
+                else state.active_shipment_id
+            )
+            target_db.append_timeline_event(
+                shipment_id=conf_ship,
+                stage="CONFIRMED_BY_SUPERVISOR",
+                title=f"Supervisor confirmed emergency actions ({conf_ship})",
+                detail="Backend write gate unlocked for current incident.",
+            )
+
     # ------------------------------------------------------------------
-    # 5. CONFIRMATION-GATED WRITE: log_excursion_event
+    # 5. CONFIRMATION-GATED & IDEMPOTENT WRITE: log_excursion_event
     # ------------------------------------------------------------------
     if name == "log_excursion_event":
         raw_shipment = str(args.get("shipment_id") or state.active_shipment_id)
         shipment = target_db.get_shipment(raw_shipment) or target_db.get_shipment("Batch #402")
         shipment_id = shipment["shipment_id"] if shipment else raw_shipment
+
+        idem_key = f"log_excursion_event:{shipment_id}"
+        if idem_key in state.executed_writes:
+            return {**state.executed_writes[idem_key], "idempotent_replay": True}
+
         detected_temp_c = float(args.get("detected_temp_c") or 12.0)
         duration_mins = int(args.get("duration_mins") or 20)
         notes = str(args.get("notes") or "Temperature excursion & seal condition verified via live 1 FPS dock camera.")
@@ -386,7 +505,24 @@ async def execute_tool_call(
             sha256_hash=evidence["sha256_hash"],
             captured_at_utc=evidence["captured_at_utc"],
         )
+        target_db.append_timeline_event(
+            shipment_id=shipment_id,
+            stage="EXCURSION_LOGGED",
+            title=f"Incident {excursion_id} logged ({detected_temp_c:.1f}°C for {duration_mins}m)",
+            detail=f"Photo SHA-256: {evidence['sha256_hash'][:16]}...",
+        )
         state.latest_excursion = record
+
+        response_payload = {
+            "executed": True,
+            "excursion_id": excursion_id,
+            "shipment_id": shipment_id,
+            "image_url": evidence["image_url"],
+            "gcs_uri": evidence["gcs_uri"],
+            "sha256_hash": evidence["sha256_hash"],
+            "captured_at_utc": evidence["captured_at_utc"],
+        }
+        state.executed_writes[idem_key] = response_payload
 
         snapshot = target_db.get_dashboard_snapshot()
         await broadcast_global(
@@ -397,18 +533,10 @@ async def execute_tool_call(
                 "snapshot": snapshot,
             }
         )
-        return {
-            "executed": True,
-            "excursion_id": excursion_id,
-            "shipment_id": shipment_id,
-            "image_url": evidence["image_url"],
-            "gcs_uri": evidence["gcs_uri"],
-            "sha256_hash": evidence["sha256_hash"],
-            "captured_at_utc": evidence["captured_at_utc"],
-        }
+        return response_payload
 
     # ------------------------------------------------------------------
-    # 6. CONFIRMATION-GATED WRITE: reserve_storage_bay
+    # 6. CONFIRMATION-GATED & IDEMPOTENT WRITE: reserve_storage_bay
     # ------------------------------------------------------------------
     if name == "reserve_storage_bay":
         bay_id = str(args.get("bay_id") or "Bay B2")
@@ -416,7 +544,35 @@ async def execute_tool_call(
         shipment = target_db.get_shipment(raw_shipment) or target_db.get_shipment("Batch #402")
         shipment_id = shipment["shipment_id"] if shipment else raw_shipment
 
+        idem_key = f"reserve_storage_bay:{shipment_id}:{bay_id.strip().lower()}"
+        if idem_key in state.executed_writes:
+            return {**state.executed_writes[idem_key], "idempotent_replay": True}
+
+        # Guard against reserving a bay occupied by a different shipment
+        normalized_bay = bay_id.strip()
+        if not normalized_bay.lower().startswith("bay"):
+            normalized_bay = f"Bay {normalized_bay}"
+        all_bays = target_db.list_all_bays()
+        matched_bay = next((b for b in all_bays if b["bay_id"].lower() == normalized_bay.lower()), None)
+        if matched_bay and matched_bay["status"] in {"OCCUPIED", "RESERVED"} and matched_bay.get("reserved_for_shipment") != shipment_id:
+            alternatives = [b["bay_id"] for b in all_bays if b["status"] == "AVAILABLE"]
+            msg = (
+                f"{matched_bay['bay_id']} is currently {matched_bay['status']}. "
+                + (f"Available alternatives: {', '.join(alternatives)}." if alternatives else "No backup bays available — escalate immediately to QA.")
+            )
+            await emit_session({"type": "system_warning", "code": "BAY_UNAVAILABLE", "message": msg})
+            return {"executed": False, "status": "BAY_UNAVAILABLE", "message": msg, "available_alternatives": alternatives}
+
         reservation = target_db.reserve_bay(bay_id=bay_id, shipment_id=shipment_id)
+        target_db.append_timeline_event(
+            shipment_id=shipment_id,
+            stage="BAY_RESERVED",
+            title=f"{reservation['bay_id']} reserved ({reservation['temp_range']}, {reservation['distance_m']}m)",
+            detail=f"Assigned to {shipment_id}",
+        )
+        response_payload = {"executed": True, **reservation}
+        state.executed_writes[idem_key] = response_payload
+
         snapshot = target_db.get_dashboard_snapshot()
         await broadcast_global(
             {
@@ -425,10 +581,10 @@ async def execute_tool_call(
                 "snapshot": snapshot,
             }
         )
-        return {"executed": True, **reservation}
+        return response_payload
 
     # ------------------------------------------------------------------
-    # 7. CONFIRMATION-GATED WRITE: notify_qa_manager
+    # 7. CONFIRMATION-GATED & IDEMPOTENT WRITE: notify_qa_manager
     # ------------------------------------------------------------------
     if name == "notify_qa_manager":
         raw_shipment = str(args.get("shipment_id") or state.active_shipment_id)
@@ -437,6 +593,11 @@ async def execute_tool_call(
 
         latest_exc = state.latest_excursion or target_db.get_latest_excursion(shipment_id)
         excursion_id = str(args.get("excursion_id") or (latest_exc["excursion_id"] if latest_exc else "EXC-901"))
+
+        idem_key = f"notify_qa_manager:{shipment_id}:{excursion_id}"
+        if idem_key in state.executed_writes:
+            return {**state.executed_writes[idem_key], "idempotent_replay": True}
+
         sop_id = str(args.get("sop_id") or next(iter(state.retrieved_sops.keys()), "SOP-CC-04")).upper()
         severity = str(args.get("severity") or "CRITICAL").upper()
         summary = str(
@@ -444,9 +605,7 @@ async def execute_tool_call(
             or f"{shipment_id} exposed above 2–8°C tolerance; moved to quarantine bay pending QA Officer disposition."
         )
 
-        # Verify grounded SOP citation accuracy
         if sop_id not in state.retrieved_sops:
-            # Ensure cited SOP exists in DB
             q_vec, _ = embed_query(sop_id)
             sops_check = target_db.search_sops(q_vec, top_k=8)
             matched_sop = next((s for s in sops_check if s["sop_id"].upper() == sop_id), None)
@@ -471,14 +630,26 @@ async def execute_tool_call(
             sha256_hash=sha256_hash,
             transcript_excerpt=transcript_excerpt,
         )
+        target_db.append_timeline_event(
+            shipment_id=shipment_id,
+            stage="QA_NOTIFIED",
+            title=f"QA Manager notified ({escalation_id} • {sop_id})",
+            detail="Status: PENDING_QA_DISPOSITION",
+        )
 
-        # Mark staged confirmation complete once full 3-step chain finishes
         if state.pending_confirmation:
             state.pending_confirmation = {
                 **state.pending_confirmation,
                 "status": "CONFIRMED_AND_EXECUTED",
             }
             await emit_session({"type": "pending_confirmation", "pending": state.pending_confirmation})
+
+        response_payload = {
+            "executed": True,
+            **escalation,
+            "regulatory_notice": "Cargo remains in PENDING_QA_DISPOSITION. Only an authorized QA Officer may approve quarantine or release.",
+        }
+        state.executed_writes[idem_key] = response_payload
 
         snapshot = target_db.get_dashboard_snapshot()
         await broadcast_global(
@@ -489,10 +660,6 @@ async def execute_tool_call(
                 "snapshot": snapshot,
             }
         )
-        return {
-            "executed": True,
-            **escalation,
-            "regulatory_notice": "Cargo remains in PENDING_QA_DISPOSITION. Only an authorized QA Officer may approve quarantine or release.",
-        }
+        return response_payload
 
     return {"error": f"Unknown tool '{name}'"}

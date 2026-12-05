@@ -20,6 +20,7 @@ import type {
   ResponseAction,
   Shipment,
   SopMatch,
+  TimelineEvent,
 } from '../types';
 
 interface OpsDashboardPanelProps {
@@ -30,6 +31,7 @@ interface OpsDashboardPanelProps {
   excursions: ExcursionEvent[];
   actions: ResponseAction[];
   qaEscalations: QaEscalation[];
+  timeline: TimelineEvent[];
   onSelectShipment: (shipmentIdOrTruck: string) => void;
   onQaDecision: (escalationId: string, decision: 'QUARANTINE_APPROVED' | 'HOLD_FOR_INSPECTION') => Promise<void>;
 }
@@ -42,6 +44,7 @@ export const OpsDashboardPanel: React.FC<OpsDashboardPanelProps> = ({
   excursions,
   actions,
   qaEscalations,
+  timeline,
   onSelectShipment,
   onQaDecision,
 }) => {
@@ -288,21 +291,68 @@ export const OpsDashboardPanel: React.FC<OpsDashboardPanelProps> = ({
             )}
           </div>
 
-          {/* 3. Live Action Log + Immutable SHA-256 Photo Evidence */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3">
+          {/* 3. Chronological Incident Timeline + Live Action Log & SHA-256 Evidence */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileCheck2 className="h-4 w-4 text-emerald-500" />
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
-                  Live Action Log &amp; Immutable Evidence
+                  Incident Timeline, Action Log &amp; Immutable Evidence
                 </h3>
               </div>
               <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                {actions.length} executed
+                {timeline.length} timeline step{timeline.length === 1 ? '' : 's'} • {actions.length} write{actions.length === 1 ? '' : 's'}
               </span>
             </div>
 
-            {actions.length === 0 ? (
+            {/* Step-by-Step Chronological Incident Timeline */}
+            {timeline.length > 0 && (
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 p-3 max-h-52 overflow-y-auto">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                  Chronological Incident History (UTC)
+                </div>
+                <ol className="relative border-l-2 border-slate-300 dark:border-slate-700 ml-2 space-y-2.5">
+                  {timeline.map((ev) => {
+                    const timePart = ev.created_at_utc.includes('T')
+                      ? ev.created_at_utc.split('T')[1].replace('Z', '')
+                      : ev.created_at_utc;
+                    const dotColor =
+                      ev.stage === 'CONFIRMATION_CANCELLED' || ev.stage === 'STORAGE_UNAVAILABLE'
+                        ? 'bg-rose-500'
+                        : ev.stage === 'CONFIRMATION_STAGED'
+                        ? 'bg-amber-500'
+                        : ev.stage === 'VISION_DETECTED'
+                        ? 'bg-cyan-500'
+                        : ev.stage === 'SOP_RETRIEVED'
+                        ? 'bg-indigo-500'
+                        : 'bg-emerald-500';
+
+                    return (
+                      <li key={ev.event_id} className="ml-3.5 text-xs">
+                        <span
+                          className={`absolute -left-[7px] mt-1.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-950 ${dotColor}`}
+                        />
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                            {timePart}
+                          </span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            {ev.title}
+                          </span>
+                        </div>
+                        {ev.detail && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {ev.detail}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+            )}
+
+            {actions.length === 0 && timeline.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
                 No write actions executed yet. Confirmed actions (`log_excursion_event`,{' '}
                 `reserve_storage_bay`, `notify_qa_manager`) appear here with UTC timestamps and SHA-256

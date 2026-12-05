@@ -81,7 +81,17 @@ export interface PendingConfirmation {
   target_bay_id: string;
   sop_id: string;
   readback_summary: string;
-  status: 'AWAITING_SPOKEN_CONFIRMATION' | 'CONFIRMED_AND_EXECUTED';
+  status: 'AWAITING_SPOKEN_CONFIRMATION' | 'CONFIRMED_AND_EXECUTED' | 'CANCELLED';
+}
+
+export interface TimelineEvent {
+  seq?: number;
+  event_id: string;
+  shipment_id: string;
+  stage: string;
+  title: string;
+  detail: string;
+  created_at_utc: string;
 }
 
 export interface TelemetryMetrics {
@@ -102,6 +112,7 @@ export interface DashboardSnapshot {
   excursions: ExcursionEvent[];
   actions: ResponseAction[];
   qa_escalations: QaEscalation[];
+  timeline?: TimelineEvent[];
   has_gemini_api_key?: boolean;
   live_model?: string;
   embedding_model?: string;

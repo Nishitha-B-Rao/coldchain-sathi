@@ -15,6 +15,10 @@ import type {
 
 export const App: React.FC = () => {
   const [isDark, setIsDark] = useState(true);
+  const [mobilePane, setMobilePane] = useState<'dock' | 'ops'>('dock');
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [wsStatus, setWsStatus] = useState<
     'connecting' | 'connected' | 'missing_api_key' | 'disconnected' | 'error'
   >('connecting');
@@ -98,6 +102,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
+
+  useEffect(() => {
+    const goOffline = () => setIsOffline(true);
+    const goOnline = () => setIsOffline(false);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
+    return () => {
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
+    };
+  }, []);
 
   const refreshState = useCallback(async () => {
     try {
@@ -216,6 +231,7 @@ export const App: React.FC = () => {
                   setSnapshot((prev) => ({ ...prev, active_shipment: msg.vision.matched_shipment }));
                 }
               }
+              if (msg.snapshot) setSnapshot(msg.snapshot);
               break;
 
             case 'sop_citation':
@@ -225,12 +241,20 @@ export const App: React.FC = () => {
               if (typeof msg.sop_accuracy_pct === 'number') {
                 setTelemetry((prev) => ({ ...prev, sop_accuracy_pct: msg.sop_accuracy_pct }));
               }
+              if (msg.snapshot) setSnapshot(msg.snapshot);
               break;
 
             case 'storage_checked':
               if (msg.bays) {
                 setSnapshot((prev) => ({ ...prev, cold_bays: msg.bays }));
               }
+              break;
+
+            case 'system_warning':
+              if (msg.message) {
+                setStatusBanner(msg.message);
+              }
+              if (msg.snapshot) setSnapshot(msg.snapshot);
               break;
 
             case 'pending_confirmation':
@@ -240,6 +264,7 @@ export const App: React.FC = () => {
                   setDetectedTempC(msg.pending.detected_temp_c);
                 }
               }
+              if (msg.snapshot) setSnapshot(msg.snapshot);
               break;
 
             case 'excursion_logged':
@@ -326,6 +351,9 @@ export const App: React.FC = () => {
         }
         if (v.matched_shipment) {
           setSnapshot((prev) => ({ ...prev, active_shipment: v.matched_shipment }));
+        }
+        if (data.snapshot) {
+          setSnapshot(data.snapshot);
         }
 
         appendTranscript(
@@ -465,6 +493,21 @@ export const App: React.FC = () => {
     }
   }, [handleRunGuidedStep, sendWsJson, wsStatus]);
 
+  const handleManualCancel = useCallback(async () => {
+    if (wsStatus === 'connected') {
+      sendWsJson({ type: 'manual_cancel_override' });
+      appendTranscript('system', 'Staged write actions cancelled by supervisor — no database writes executed.');
+    } else {
+      const res = await fetch('/api/cancel-confirmation', { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.pending) setPendingConfirmation(data.pending);
+        if (data.snapshot) setSnapshot(data.snapshot);
+        appendTranscript('system', 'Staged write actions cancelled by supervisor — no database writes executed.');
+      }
+    }
+  }, [appendTranscript, sendWsJson, wsStatus]);
+
   const handleQaDecision = useCallback(
     async (escalationId: string, decision: 'QUARANTINE_APPROVED' | 'HOLD_FOR_INSPECTION') => {
       const res = await fetch(`/api/qa/${encodeURIComponent(escalationId)}/decision`, {
@@ -518,14 +561,55 @@ export const App: React.FC = () => {
         isResetting={isResetting}
       />
 
-      {statusBanner && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 text-center">
-          {statusBanner}
+      {isOffline && (
+        <div className="bg-red-600 text-white px-4 py-2 text-xs font-semibold text-center shadow">
+          Internet Connection Lost — Live voice streaming paused; local evidence &amp; session state preserved until network restores.
         </div>
       )}
 
-      <main className="flex-1 max-w-[1680px] w-full mx-auto p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-5">
+      {statusBanner && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-center gap-3">
+          <span>{statusBanner}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="underline font-semibold opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Mobile Screen Switcher (hidden on desktop split-screen) */}
+      <div className="lg:hidden px-4 pt-3">
+        <div className="grid grid-cols-2 rounded-xl p-1 bg-slate-200 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setMobilePane('dock')}
+            className={`py-2 rounded-lg transition ${
+              mobilePane === 'dock'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Dock Camera &amp; Voice
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePane('ops')}
+            className={`py-2 rounded-lg transition ${
+              mobilePane === 'ops'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Ops &amp; QA Dashboard ({snapshot.qa_escalations.length})
+          </button>
+        </div>
+      </div>
+
+      <main className="flex-1 max-w-[1680px] w-full mx-auto p-3 sm:p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className={`lg:col-span-5 ${mobilePane === 'dock' ? 'block' : 'hidden lg:block'}`}>
           <DockSupervisorPanel
             activeShipment={snapshot.active_shipment}
             pendingConfirmation={pendingConfirmation}
@@ -550,11 +634,12 @@ export const App: React.FC = () => {
             onScanCurrentFrame={handleScanCurrentFrame}
             onSendTextTurn={handleSendTextTurn}
             onManualConfirm={handleManualConfirm}
+            onManualCancel={handleManualCancel}
             onRunGuidedStep={handleRunGuidedStep}
           />
         </div>
 
-        <div className="lg:col-span-7">
+        <div className={`lg:col-span-7 ${mobilePane === 'ops' ? 'block' : 'hidden lg:block'}`}>
           <OpsDashboardPanel
             activeShipment={snapshot.active_shipment}
             shipments={snapshot.shipments}
@@ -563,6 +648,7 @@ export const App: React.FC = () => {
             excursions={snapshot.excursions}
             actions={snapshot.actions}
             qaEscalations={snapshot.qa_escalations}
+            timeline={snapshot.timeline ?? []}
             onSelectShipment={handleSelectShipment}
             onQaDecision={handleQaDecision}
           />

@@ -47,6 +47,27 @@ def _pcm16_rms(pcm_bytes: bytes) -> float:
     return math.sqrt(mean_sq) / 32768.0
 
 
+def _detect_vernacular_mode(text: str, current: str = "Kannada-English") -> str:
+    if not text:
+        return current
+    # Native script check (Kannada vs Devanagari)
+    if any("\u0c80" <= ch <= "\u0cff" for ch in text):
+        return "Kannada-English"
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        return "Hinglish"
+
+    lowered = f" {text.lower()} "
+    kn_markers = (" alli ", " hogide", " aagide", " aaytu", " munche", " maadi", " haudu", " beda", " prakara", " kalisi")
+    hi_markers = (" hai", " ho gaya", " dikha", " raha", " karo", " kijiye", " haan", " nahi", " toota", " bhaiya", " bhejo")
+    kn_hits = sum(1 for m in kn_markers if m in lowered)
+    hi_hits = sum(1 for m in hi_markers if m in lowered)
+    if hi_hits > kn_hits:
+        return "Hinglish"
+    if kn_hits > hi_hits:
+        return "Kannada-English"
+    return current
+
+
 class LiveSessionRunner:
     """Bridges browser WebSocket (/ws/live) <-> Gemini 3.8 Live API session with TTFA & cost telemetry."""
 
@@ -72,6 +93,7 @@ class LiveSessionRunner:
         self._awaiting_model_first_audio: bool = False
         self._model_speaking_this_turn: bool = False
         self._active_model_name: str = self.settings.gemini_live_model
+        self._active_language: str = "Kannada-English"
 
     async def send_ws_json(self, payload: dict[str, Any]) -> None:
         async with self._send_lock:
@@ -101,7 +123,7 @@ class LiveSessionRunner:
                 "last_ttfa_ms": self.last_ttfa_ms,
                 "avg_ttfa_ms": avg_ttfa,
                 "sop_accuracy_pct": self.tool_state.sop_accuracy_pct,
-                "active_language": "Kannada-English",
+                "active_language": self._active_language,
                 "est_cost_inr": self.compute_cost_inr(),
                 "live_model": self._active_model_name,
                 "video_frames_sent": self.video_frames_sent,
@@ -237,10 +259,25 @@ class LiveSessionRunner:
                     elif mtype == "text_turn":
                         user_text = str(msg.get("text") or "").strip()
                         if user_text:
+                            self._active_language = _detect_vernacular_mode(user_text, self._active_language)
                             self.tool_state.record_transcript("Supervisor", user_text)
-                            self.tool_state.mark_user_speech_after_staging(user_text)
+                            lowered_txt = user_text.lower()
+                            if self.tool_state.pending_confirmation and any(
+                                neg in lowered_txt for neg in ("beda", "cancel", "nahi", "mat karo", "don't", "reject")
+                            ):
+                                cancelled = self.tool_state.cancel_pending(self.db, f"Cancelled via text: {user_text}")
+                                await self.send_ws_json(
+                                    {
+                                        "type": "pending_confirmation",
+                                        "pending": cancelled,
+                                        "snapshot": self.db.get_dashboard_snapshot(),
+                                    }
+                                )
+                            else:
+                                self.tool_state.mark_user_speech_after_staging(user_text)
                             self._turn_speech_end_ts = time.perf_counter()
                             self._awaiting_model_first_audio = True
+                            await self.push_telemetry()
                             await self.send_ws_json(
                                 {"type": "transcript", "speaker": "user", "text": user_text}
                             )
@@ -248,11 +285,33 @@ class LiveSessionRunner:
 
                     elif mtype == "manual_confirm_override":
                         # Accessibility / ultra-noisy dock fallback button alongside voice confirmation
+                        target_bay = (
+                            self.tool_state.pending_confirmation.get("target_bay_id", "Bay B2")
+                            if self.tool_state.pending_confirmation
+                            else "Bay B2"
+                        )
                         self.tool_state.confirmation_unlocked = True
                         self._turn_speech_end_ts = time.perf_counter()
                         self._awaiting_model_first_audio = True
                         await live_session.send_realtime_input(
-                            text="Haudu, confirmed! Execute the staged excursion log, Bay B2 reservation, and QA escalation now."
+                            text=f"Haudu, confirmed! Execute the staged excursion log, {target_bay} reservation, and QA escalation now."
+                        )
+
+                    elif mtype == "manual_cancel_override":
+                        cancelled = self.tool_state.cancel_pending(
+                            self.db, "Supervisor clicked Cancel on Read-Back Confirmation Card"
+                        )
+                        await self.send_ws_json(
+                            {
+                                "type": "pending_confirmation",
+                                "pending": cancelled,
+                                "snapshot": self.db.get_dashboard_snapshot(),
+                            }
+                        )
+                        self._turn_speech_end_ts = time.perf_counter()
+                        self._awaiting_model_first_audio = True
+                        await live_session.send_realtime_input(
+                            text="Beda / Cancel! Do NOT execute the staged write actions. Stand by for updated instructions."
                         )
 
                     elif mtype == "ping":
@@ -291,7 +350,24 @@ class LiveSessionRunner:
                                 chunk_txt = str(in_tr.text)
                                 in_transcript_buf.append(chunk_txt)
                                 joined_in = "".join(in_transcript_buf).strip()
-                                self.tool_state.mark_user_speech_after_staging(joined_in)
+                                self._active_language = _detect_vernacular_mode(joined_in, self._active_language)
+                                if (
+                                    self.tool_state.pending_confirmation
+                                    and self.tool_state.pending_confirmation.get("status") == "AWAITING_SPOKEN_CONFIRMATION"
+                                    and any(neg in joined_in.lower() for neg in ("beda", "cancel", "nahi", "mat karo", "reject"))
+                                ):
+                                    cancelled = self.tool_state.cancel_pending(
+                                        self.db, f"Cancelled by voice: {joined_in}"
+                                    )
+                                    await self.send_ws_json(
+                                        {
+                                            "type": "pending_confirmation",
+                                            "pending": cancelled,
+                                            "snapshot": self.db.get_dashboard_snapshot(),
+                                        }
+                                    )
+                                else:
+                                    self.tool_state.mark_user_speech_after_staging(joined_in)
                                 await self.send_ws_json(
                                     {"type": "transcript_partial", "speaker": "user", "text": joined_in}
                                 )

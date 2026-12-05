@@ -112,6 +112,46 @@ def test_end_to_end_tools_and_confirmation_gate() -> None:
         assert qa["executed"] is True
         assert qa["status"] == "PENDING_QA_DISPOSITION"
 
+        # 7. Duplicate confirmation / write idempotency check (must NOT create EXC-902 or QA-402!)
+        exc_dup = await execute_tool_call(
+            "log_excursion_event",
+            {"shipment_id": "Batch #402", "detected_temp_c": 12.0, "duration_mins": 20, "notes": "12C display + broken seal"},
+            state,
+            noop_emit,
+            noop_emit,
+            db,
+        )
+        assert exc_dup.get("idempotent_replay") is True
+        assert exc_dup["excursion_id"] == exc["excursion_id"]
+        assert len(db.get_dashboard_snapshot()["excursions"]) == 1
+
+        bay_dup = await execute_tool_call(
+            "reserve_storage_bay",
+            {"bay_id": "Bay B2", "shipment_id": "Batch #402"},
+            state,
+            noop_emit,
+            noop_emit,
+            db,
+        )
+        assert bay_dup.get("idempotent_replay") is True
+
+        qa_dup = await execute_tool_call(
+            "notify_qa_manager",
+            {
+                "shipment_id": "Batch #402",
+                "excursion_id": exc["excursion_id"],
+                "sop_id": "SOP-CC-04",
+                "severity": "CRITICAL",
+                "summary": "Batch #402 exposed to 12C for 20 mins; Bay B2 reserved.",
+            },
+            state,
+            noop_emit,
+            noop_emit,
+            db,
+        )
+        assert qa_dup.get("idempotent_replay") is True
+        assert len(db.get_dashboard_snapshot()["qa_escalations"]) == 1
+
     asyncio.run(run_flow())
 
 
@@ -126,21 +166,37 @@ def test_rest_and_websocket_endpoints() -> None:
         assert r_health.status_code == 200
         assert r_health.json()["status"] == "ok"
 
-        # Step 1: Detect & Stage
+        # Step 1: Detect & Stage -> then test Cancel -> then Re-Stage
         r_stage = client.post("/api/demo-walkthrough", json={"step": "detect_and_stage", "detected_temp_c": 12.0, "duration_mins": 20})
         assert r_stage.status_code == 200
         assert r_stage.json()["sop"]["top_match"]["sop_id"] == "SOP-CC-04"
+
+        r_cancel = client.post("/api/cancel-confirmation")
+        assert r_cancel.status_code == 200
+        assert r_cancel.json()["pending"]["status"] == "CANCELLED"
+
+        r_restage = client.post("/api/demo-walkthrough", json={"step": "detect_and_stage", "detected_temp_c": 12.0, "duration_mins": 20})
+        assert r_restage.status_code == 200
 
         # Step 2: Confirm & Execute
         r_exec = client.post("/api/demo-walkthrough", json={"step": "confirm_and_execute", "detected_temp_c": 12.0, "duration_mins": 20})
         assert r_exec.status_code == 200
         esc_id = r_exec.json()["qa_escalation"]["escalation_id"]
 
-        # Step 3: QA Officer Human-in-the-Loop Disposition
+        # Step 3: QA Officer Human-in-the-Loop Disposition & Incident Timeline Verification
         r_qa = client.post(f"/api/qa/{esc_id}/decision", json={"decision": "QUARANTINE_APPROVED"})
         assert r_qa.status_code == 200
         assert r_qa.json()["updated_escalation"]["status"] == "QUARANTINE_APPROVED"
         assert r_qa.json()["snapshot"]["active_shipment"]["status"] == "QUARANTINED"
+        timeline_stages = [ev["stage"] for ev in r_qa.json()["snapshot"]["timeline"]]
+        assert "VISION_DETECTED" in timeline_stages
+        assert "SOP_RETRIEVED" in timeline_stages
+        assert "CONFIRMATION_CANCELLED" in timeline_stages
+        assert "CONFIRMED_BY_SUPERVISOR" in timeline_stages
+        assert "EXCURSION_LOGGED" in timeline_stages
+        assert "BAY_RESERVED" in timeline_stages
+        assert "QA_NOTIFIED" in timeline_stages
+        assert "QA_DISPOSITION" in timeline_stages
 
         # Step 4: WebSocket /ws/live initial handshake
         with client.websocket_connect("/ws/live") as ws:

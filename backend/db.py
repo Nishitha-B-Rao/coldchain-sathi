@@ -149,6 +149,15 @@ class ColdChainDatabase:
                             created_at_utc TEXT NOT NULL,
                             updated_at_utc TEXT NOT NULL
                         );
+                        CREATE TABLE IF NOT EXISTS incident_timeline (
+                            seq BIGSERIAL PRIMARY KEY,
+                            event_id TEXT NOT NULL,
+                            shipment_id TEXT NOT NULL,
+                            stage TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            detail TEXT NOT NULL DEFAULT '',
+                            created_at_utc TEXT NOT NULL
+                        );
                         """
                     )
                 conn.commit()
@@ -224,6 +233,15 @@ class ColdChainDatabase:
                         created_at_utc TEXT NOT NULL,
                         updated_at_utc TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS incident_timeline (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL,
+                        shipment_id TEXT NOT NULL,
+                        stage TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        detail TEXT NOT NULL DEFAULT '',
+                        created_at_utc TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -253,6 +271,7 @@ class ColdChainDatabase:
             with self._pg_conn() as conn:
                 with conn.cursor() as cur:
                     if reset_operational_logs:
+                        cur.execute("DELETE FROM incident_timeline;")
                         cur.execute("DELETE FROM qa_escalations;")
                         cur.execute("DELETE FROM response_actions;")
                         cur.execute("DELETE FROM excursion_events;")
@@ -327,6 +346,7 @@ class ColdChainDatabase:
         else:
             with self._sqlite_lock, self._sqlite_conn() as conn:
                 if reset_operational_logs:
+                    conn.execute("DELETE FROM incident_timeline;")
                     conn.execute("DELETE FROM qa_escalations;")
                     conn.execute("DELETE FROM response_actions;")
                     conn.execute("DELETE FROM excursion_events;")
@@ -893,6 +913,19 @@ class ColdChainDatabase:
                     )
                     cur.execute("SELECT * FROM qa_escalations WHERE escalation_id = %s", (escalation_id,))
                     updated = dict(cur.fetchone())
+                    cur.execute(
+                        """
+                        INSERT INTO incident_timeline (event_id, shipment_id, stage, title, detail, created_at_utc)
+                        VALUES (%s, %s, 'QA_DISPOSITION', %s, %s, %s);
+                        """,
+                        (
+                            f"TL-{uuid.uuid4().hex[:6].upper()}",
+                            shipment_id,
+                            f"QA Officer reviewed {escalation_id} -> {decision}",
+                            qa_officer_notes,
+                            now,
+                        ),
+                    )
                 conn.commit()
                 return updated
         else:
@@ -928,11 +961,63 @@ class ColdChainDatabase:
                         now,
                     ),
                 )
+                conn.execute(
+                    """
+                    INSERT INTO incident_timeline (event_id, shipment_id, stage, title, detail, created_at_utc)
+                    VALUES (?, ?, 'QA_DISPOSITION', ?, ?, ?);
+                    """,
+                    (
+                        f"TL-{uuid.uuid4().hex[:6].upper()}",
+                        shipment_id,
+                        f"QA Officer reviewed {escalation_id} -> {decision}",
+                        qa_officer_notes,
+                        now,
+                    ),
+                )
                 conn.commit()
                 updated = conn.execute(
                     "SELECT * FROM qa_escalations WHERE escalation_id = ?", (escalation_id,)
                 ).fetchone()
                 return dict(updated)
+
+    def append_timeline_event(
+        self,
+        shipment_id: str,
+        stage: str,
+        title: str,
+        detail: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        event_id = f"TL-{uuid.uuid4().hex[:6].upper()}"
+        if self.backend_mode == "postgresql+pgvector":
+            with self._pg_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO incident_timeline (event_id, shipment_id, stage, title, detail, created_at_utc)
+                        VALUES (%s, %s, %s, %s, %s, %s);
+                        """,
+                        (event_id, shipment_id, stage, title, detail, now),
+                    )
+                conn.commit()
+        else:
+            with self._sqlite_lock, self._sqlite_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO incident_timeline (event_id, shipment_id, stage, title, detail, created_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (event_id, shipment_id, stage, title, detail, now),
+                )
+                conn.commit()
+        return {
+            "event_id": event_id,
+            "shipment_id": shipment_id,
+            "stage": stage,
+            "title": title,
+            "detail": detail,
+            "created_at_utc": now,
+        }
 
     def get_dashboard_snapshot(self) -> dict[str, Any]:
         shipments = self.list_shipments()
@@ -946,6 +1031,8 @@ class ColdChainDatabase:
                     raw_actions = [dict(r) for r in cur.fetchall()]
                     cur.execute("SELECT * FROM qa_escalations ORDER BY created_at_utc DESC LIMIT 20")
                     escalations = [dict(r) for r in cur.fetchall()]
+                    cur.execute("SELECT * FROM incident_timeline ORDER BY seq ASC LIMIT 50")
+                    timeline = [dict(r) for r in cur.fetchall()]
         else:
             with self._sqlite_lock, self._sqlite_conn() as conn:
                 excursions = [
@@ -959,6 +1046,10 @@ class ColdChainDatabase:
                 escalations = [
                     dict(r)
                     for r in conn.execute("SELECT * FROM qa_escalations ORDER BY created_at_utc DESC LIMIT 20").fetchall()
+                ]
+                timeline = [
+                    dict(r)
+                    for r in conn.execute("SELECT * FROM incident_timeline ORDER BY seq ASC LIMIT 50").fetchall()
                 ]
 
         actions: list[dict[str, Any]] = []
@@ -989,6 +1080,7 @@ class ColdChainDatabase:
             "excursions": excursions,
             "actions": actions,
             "qa_escalations": escalations,
+            "timeline": timeline,
         }
 
 
