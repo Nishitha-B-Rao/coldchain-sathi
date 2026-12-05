@@ -13,12 +13,24 @@ Instead of typing English incident tickets or searching dense SOP PDFs while vac
 
 ---
 
-## 2. Monorepo Architecture
+## 2. Monorepo Architecture & Data Flow
+
+```mermaid
+flowchart TB
+    Sup["Dock Supervisor (Kannada-English Voice + Live Reefer Camera)"] --> FE["React + Vite Frontend (16 kHz AudioWorklet + 30 FPS Webcam / 1 FPS JPEG)"]
+    FE <-->|"WSS /ws/live (Audio + 1 FPS Video + Telemetry)"| Orch["FastAPI Live Orchestrator (Cloud Run :8080)"]
+    FE -->|"POST /api/analyze-frame"| Vis["Gemini 3.8 Flash Vision Inspector"]
+    Orch <-->|"google-genai Live API"| GemLive["Gemini 3.8 Live (Speech-to-Speech + Vision + VAD Barge-In)"]
+    Orch --> Tools["Controlled Tool Router (3 Non-Blocking Reads + Confirmation-Gated Writes)"]
+    Tools -->|"gemini-embedding-2 (768d)"| DB["PostgreSQL 16 + pgvector / Embedded Vector Fallback"]
+    Tools -->|"SHA-256 + UTC JPEG"| Store["Google Cloud Storage / backend/evidence/"]
+    Tools -->|"PENDING_QA_DISPOSITION"| QA["QA Officer Escalation Inbox (Approve Quarantine / Hold)"]
+```
 
 ```text
 coldchain-sathi/
 ├── SPEC.md                        # System specification & safety invariants
-├── README.md                      # Quickstart, demo walkthrough & deployment guide
+├── README.md                      # Quickstart, architecture & deployment guide
 ├── .env.example                   # Required & optional environment variables
 ├── docker-compose.yml             # PostgreSQL 16 + pgvector local infrastructure
 ├── Dockerfile                     # Multi-stage build (Vite React static + FastAPI on :8080)
@@ -41,7 +53,7 @@ coldchain-sathi/
         ├── types.ts               # End-to-end TypeScript interfaces for telemetry, shipments, SOPs & QA escalations
         ├── hooks/
         │   ├── useAudioStreamer.ts # WebRTC noise-suppressed 16kHz mic capture, 24kHz PCM playback queue & barge-in flush
-        │   └── useDockNoise.ts    # Synthesized ambient truck/reefer hub noise generator for live demo benchmarking
+        │   └── useDockNoise.ts    # Synthesized ambient truck/reefer hub audio for acoustic noise-suppression verification
         ├── components/
         │   ├── TelemetryBar.tsx   # Live TTFA (ms), Avg TTFA, SOP Citation Accuracy, Language badge & Est. Cost (₹)
         │   ├── DockSupervisorPanel.tsx # 1 FPS webcam + red excursion HUD, Live Mic waveform & Read-Back Confirmation Card
@@ -90,7 +102,7 @@ coldchain-sathi/
    - `qa_officer_notes` (`TEXT`), `created_at_utc` (`TEXT`), `updated_at_utc` (`TEXT`)
 
 ### 3.2 Seed Records
-- **6 Shipments:** Primary demo `Batch #402` (`KA-19`, `Bay 4`, `Vaccines (mRNA)`, `2–8°C`, `IN_TRANSIT`) + 5 pharma/biologics/dairy shipments (`Batch #405` Insulin Pens, `Batch #409` Rabies Biologics, `Batch #412` Monoclonal Antibodies, `Batch #418` Probiotic Dairy Cultures, `Batch #421` Frozen Plasma).
+- **6 Shipments:** Active arrival `Batch #402` (`KA-19`, `Bay 4`, `Vaccines (mRNA)`, `2–8°C`, `IN_TRANSIT`) + 5 pharma/biologics/dairy shipments (`Batch #405` Insulin Pens, `Batch #409` Rabies Biologics, `Batch #412` Monoclonal Antibodies, `Batch #418` Probiotic Dairy Cultures, `Batch #421` Frozen Plasma).
 - **4 Cold-Storage Bays:** `Bay B2` (`2–8°C`, `AVAILABLE`, `150m`), `Bay B1` (`2–8°C`, `OCCUPIED`, `90m`), `Bay B3` (`2–8°C`, `AVAILABLE`, `280m`), `Bay F1` (`-25 to -15°C`, `AVAILABLE`, `210m`).
 - **8 English Cold-Chain SOPs:** Including **`SOP-CC-04`** (*Pharmaceutical Excursion >8°C for >15 minutes*), **`SOP-CC-01`** (*Minor Transient Excursion <15 mins*), **`SOP-CC-02`** (*Sub-Zero Freezing Excursion <2°C*), **`SOP-CC-03`** (*Tampered or Broken Security Seal Protocol*), **`SOP-CC-05`** (*Reefer Compressor Failure Transfer*), **`SOP-CC-06`** (*Frozen Biologics -20°C Handling*), **`SOP-CC-07`** (*Dairy & Perishable Excursion*), and **`SOP-CC-08`** (*QA Disposition & Regulatory Audit Trail*).
 

@@ -1,8 +1,137 @@
 # ColdChain Sathi — Real-Time Voice + Vision AI Agent for Cold-Chain Exception Management
 
-**Team Neural Nexus** • *Build with Google Gemini (PS 04: Real-World Voice AI)*
+**Team Neural Nexus** • *Build with Google Gemini (PS 04: Open Innovation — Real-World Voice AI)*
 
-ColdChain Sathi lets loading-dock supervisors and cold-storage hub staff resolve `2–8°C` pharmaceutical temperature excursions hands-free in **Kannada-English** or **Hinglish** using **Gemini 3.8 Live** (native bidirectional audio + 1 FPS camera vision + semantic VAD barge-in) and **`gemini-embedding-2` + PostgreSQL `pgvector`** cross-language SOP RAG—with **100% confirmation-gated writes**, **SHA-256 immutable photo evidence**, and a **human-in-the-loop QA Officer Escalation Inbox**.
+**ColdChain Sathi** enables loading-dock supervisors, cold-storage hub staff, and reefer truck operators in noisy Indian logistics hubs to resolve pharmaceutical and perishable cold-chain temperature excursions (`2–8°C`) hands-free in under 60 seconds.
+
+Staff point their live camera at a truck's temperature display or damaged seal and speak naturally in **Kannada-English** or **Hinglish**. ColdChain Sathi streams **16 kHz PCM audio + 1 FPS camera vision** over a single WebSocket to **Gemini 3.8 Live**, retrieves grounded English SOPs via **`gemini-embedding-2` + PostgreSQL `pgvector`**, handles mid-sentence **barge-in interruptions**, and executes **100% confirmation-gated** backend writes while escalating final cargo disposition to an authorized human **QA Officer**.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["Client Layer (Browser)"]
+        UI["React + Vite + Tailwind Split-Screen UI"]
+        Mic["16 kHz AudioWorklet + WebRTC Noise Suppression"]
+        Cam["Live Webcam (30 FPS View + 1 FPS JPEG Stream)"]
+        QAUI["QA Officer Escalation Inbox (Human-in-the-Loop)"]
+    end
+
+    subgraph CloudRun["Google Cloud Run (Single Container :8080)"]
+        FastAPI["Python FastAPI + WebSocket Orchestrator (/ws/live)"]
+        VisionAPI["Frame Inspector (/api/analyze-frame)"]
+        Gate["Confirmation-Gated Tool Router & Telemetry Engine"]
+    end
+
+    subgraph Gemini["Google Gemini Platform (google-genai)"]
+        LiveAPI["Gemini 3.8 Live (Native Audio + 1 FPS Vision + VAD + Tools)"]
+        FlashVis["Gemini 3.8 Flash Vision (Instant Reefer OCR & Seal Scan)"]
+        Embed["gemini-embedding-2 (768d Cross-Language Vectors)"]
+    end
+
+    subgraph Persistence["Persistence & Tamper-Evident Audit Layer"]
+        PG["PostgreSQL 16 + pgvector (Shipments, Bays, 8 SOPs, Logs)"]
+        GCS["Google Cloud Storage / Evidence Store (SHA-256 + UTC JPEG)"]
+    end
+
+    Mic -- "16 kHz PCM Base64" --> FastAPI
+    Cam -- "1 FPS JPEG Frames" --> FastAPI
+    Cam -- "On-Demand Reefer Scan" --> VisionAPI
+    FastAPI -- "24 kHz Native Audio + Barge-In Flush + TTFA Telemetry" --> UI
+
+    FastAPI <-->|"Bidirectional Live API WebSocket"| LiveAPI
+    VisionAPI --> FlashVis
+    FastAPI --> Gate
+    Gate -->|"Cross-Language Query"| Embed
+    Embed <-->|"Cosine Similarity"| PG
+    Gate -->|"Read / Confirmed Write SQL"| PG
+    Gate -->|"SHA-256 Digest + UTC Snapshot"| GCS
+    Gate -- "Real-Time QA Ticket (PENDING_QA_DISPOSITION)" --> QAUI
+    QAUI -- "POST /api/qa/{id}/decision (Approve Quarantine / Hold)" --> FastAPI
+```
+
+---
+
+## Real-Time Exception Process Flow
+
+```mermaid
+sequenceDiagram
+    actor Sup as Dock Supervisor
+    participant UI as React Split-Screen UI
+    participant API as FastAPI Orchestrator
+    participant Live as Gemini 3.8 Live
+    participant DB as PostgreSQL + pgvector + GCS
+    actor QA as QA Officer
+
+    Sup->>UI: Holds up 12°C reefer display + speaks Kannada-English
+    UI->>API: Streams 16 kHz PCM audio + 1 FPS JPEG frames (/ws/live)
+    API->>Live: send_realtime_input(audio, video)
+    Live->>API: Non-blocking tool calls (get_shipment_details, search_coldchain_sops, check_backup_storage)
+    API->>DB: Vector search via gemini-embedding-2 -> SOP-CC-04 + Bay B2 (AVAILABLE)
+    API-->>UI: Updates Active Shipment, SOP-CC-04 Citation & TTFA (<1000 ms)
+    Live-->>UI: Speaks guidance in Kannada-English (24 kHz PCM)
+
+    Sup->>UI: Mid-sentence Barge-In ("Wait—cooling 20 mins munche stop aaytu!")
+    Live-->>UI: Emits interrupted -> Flushes playback queue & recalculates immediately
+
+    Live->>API: stage_write_confirmation(Batch #402, 12°C, 20m, Bay B2, SOP-CC-04)
+    API-->>UI: Illuminates Read-Back Confirmation Card (Write Gate Locked)
+    Live-->>Sup: Reads back plan in Kannada-English & asks confirmation
+
+    Sup->>UI: Speaks confirmation ("Haudu, confirm maadi!")
+    API->>API: Unlocks Confirmation Gate for staged session
+    Live->>API: Executes 3 Write Tools (log_excursion_event, reserve_storage_bay, notify_qa_manager)
+    API->>DB: Saves 1 FPS JPEG + SHA-256 + UTC, reserves Bay B2, creates QA-401
+    API-->>UI: Streams live checkmarks + QA-401 (PENDING_QA_DISPOSITION)
+
+    QA->>UI: Reviews SHA-256 photo + SOP-CC-04 & clicks "Approve Quarantine"
+    UI->>API: POST /api/qa/QA-401/decision
+    API->>DB: Marks QA-401 QUARANTINE_APPROVED & Batch #402 QUARANTINED
+```
+
+---
+
+## Technology Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Core Voice & Vision AI** | **`gemini-3.8-live`** + **`gemini-3.8-flash`** (`google-genai`) | Native bidirectional speech-to-speech, 1 FPS camera vision, semantic VAD barge-in, function calling, and instant reefer OCR |
+| **Embeddings & Cross-Language RAG** | **`gemini-embedding-2`** (`768d`) + **PostgreSQL 16 (`pgvector`)** | Maps Kannada-English / Hinglish speech to English pharmaceutical cold-chain SOPs (with automatic local SQLite + 768d cosine fallback) |
+| **Backend & Orchestration** | **Python 3.11+ + FastAPI + Uvicorn (WebSockets)** | Stateful `/ws/live` session bridge, TTFA & `₹` cost telemetry, and code-enforced read-back confirmation gating |
+| **Frontend & Audio Pipeline** | **React 19 + Vite + TypeScript + Tailwind CSS** | 40%/60% split-screen UI, `AudioWorklet` 16 kHz capture, WebRTC noise suppression, ambient dock noise simulator, and QA Inbox |
+| **Audit Evidence Storage** | **Google Cloud Storage (GCS)** + Local Evidence Store | Tamper-evident `SHA-256` hashed 1 FPS camera snapshots with UTC timestamps |
+| **Deployment** | **Docker + Google Cloud Run** | Multi-stage single-port (`:8080`) container deployed with `--timeout=300` and `--session-affinity` |
+
+---
+
+## Controlled Agentic Tools (Read vs. Write Separation)
+
+| Tool Name | Category | Execution & Safety Rule |
+| :--- | :--- | :--- |
+| `get_shipment_details(shipment_id_or_truck)` | **Non-Blocking Read** | Runs immediately; looks up truck/batch tolerance (`2–8°C`, `-25 to -18°C`, etc.) |
+| `search_coldchain_sops(query)` | **Non-Blocking Read** | Runs `gemini-embedding-2` similarity search across 8 English SOPs; emits `sop_id` & match % |
+| `check_backup_storage(required_temp_range)` | **Non-Blocking Read** | Lists nearest `AVAILABLE` cold-storage bays (`Bay B2` at `150m`, `Bay F1`, etc.) |
+| `stage_write_confirmation(...)` | **Safety Gate Staging** | Displays the **Read-Back Confirmation Card** on screen while awaiting spoken confirmation |
+| `log_excursion_event(...)` | **Confirmed Write** | Hard-blocked until confirmed; saves 1 FPS JPEG + `SHA-256` hash + UTC timestamp (`EXC-901`) |
+| `reserve_storage_bay(bay_id, shipment_id)` | **Confirmed Write** | Hard-blocked until confirmed; updates `cold_bays` status to `RESERVED` |
+| `notify_qa_manager(...)` | **Confirmed Write** | Hard-blocked until confirmed; creates `PENDING_QA_DISPOSITION` ticket for human QA Officer |
+
+---
+
+## Enterprise Hub Prerequisites (Pre-Seeded in `backend/seed.py`)
+
+To mirror a real pharma warehouse connected to an enterprise WMS/ERP, the database initializes with:
+- **6 Scheduled Incoming Reefers:**
+  - **`Batch #402` (`KA-19`, `Bay 4`)** — *Vaccines (mRNA)*, Allowed: `2–8°C`
+  - **`Batch #405` (`MH-12`, `Bay 1`)** — *Insulin Glargine Pens*, Allowed: `2–8°C`
+  - **`Batch #409` (`TN-09`, `Bay 2`)** — *Rabies Immunoglobulin*, Allowed: `2–8°C`
+  - **`Batch #412` (`KA-01`, `Bay 6`)** — *Monoclonal Antibodies*, Allowed: `2–8°C`
+  - **`Batch #418` (`KA-53`, `Bay 7`)** — *Probiotic Dairy Cultures*, Allowed: `1–6°C`
+  - **`Batch #421` (`TS-07`, `Bay 9`)** — *Fresh Frozen Plasma (FFP)*, Allowed: `-25 to -18°C`
+- **4 Cold-Storage Quarantine Bays:** `Bay B1` (`OCCUPIED`, `90m`), **`Bay B2` (`AVAILABLE`, `2–8°C`, `150m`)**, `Bay B3` (`AVAILABLE`, `2–8°C`, `280m`), and `Bay F1` (`AVAILABLE`, `-25 to -18°C`, `210m`).
+- **8 English Cold-Chain SOPs (`SOP-CC-01` to `SOP-CC-08`):** Embedded via `gemini-embedding-2`, including **`SOP-CC-04`** (*Pharmaceutical Excursion `>8°C` for `>15 minutes`*).
 
 ---
 
@@ -12,50 +141,34 @@ ColdChain Sathi lets loading-dock supervisors and cold-storage hub staff resolve
 ```bash
 cp .env.example .env
 ```
-Add your `GEMINI_API_KEY` in `.env`.
+Add your `GEMINI_API_KEY` in `.env` (`.env` is git-ignored so secrets are never committed).
 
-### 2. Option A — Run with Docker Compose (`PostgreSQL 16 + pgvector` + Single-Container App)
+### 2. Option A — Single-Port Launch (Pre-Built Frontend + FastAPI on `:8080`)
+```bash
+pip install -r backend/requirements.txt
+python -m backend.seed
+python -m uvicorn backend.main:app --host 0.0.0.0 --port 8080
+```
+Open **[http://localhost:8080](http://localhost:8080)**.
+
+### 3. Option B — Full Docker Compose (`PostgreSQL 16 + pgvector` + App Container)
 ```bash
 docker compose up --build
 ```
 Open **[http://localhost:8080](http://localhost:8080)**.
 
-### 3. Option B — Fast Local Dev without Docker (Python + Vite)
-*(Automatically uses PostgreSQL if `DATABASE_URL` is reachable, or embedded SQLite + 768d cosine similarity if Docker is off.)*
-
-**Terminal 1 (Backend on `:8080`):**
-```bash
-pip install -r backend/requirements.txt
-python -m backend.seed
-uvicorn backend.main:app --reload --port 8080
-```
-
-**Terminal 2 (Frontend Dev Server on `:5173`, or build static into `frontend/dist`):**
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Open **[http://localhost:5173](http://localhost:5173)** (or run `npm run build` in `frontend/` and open **[http://localhost:8080](http://localhost:8080)**).
-
 ---
 
-## 90-Second Demo Script (Judge Walkthrough)
+## End-to-End Operational Workflow
 
-1. Open the split-screen dashboard. Notice **Batch #402 (`KA-19`, `Bay 4`, `Vaccines (mRNA)`, `2–8°C`, `IN TRANSIT`)** on the Right Panel and the **1 FPS Live Vision** feed on the Left Panel (keep **`12°C Gauge HUD`** enabled or hold up a `12°C` display to your webcam).
-2. Toggle **`Test Dock Noise`** on to demonstrate WebRTC noise suppression in a realistic hub environment, then click **`Start Live Mic`**.
-3. Speak in Kannada-English:  
+1. **Inspect Hub ERP Manifest:** Open `http://localhost:8080`. Review the 6 scheduled reefer trucks on the Right Panel (**`Batch #402` on `KA-19` at `Bay 4`, `2–8°C`**) and live dock camera feed on the Left Panel.
+2. **Capture Reefer Display & Speak:** Point the camera at the truck's temperature display or cargo seal, click **`Detect Reefer Pic`** or **`Start Live Mic`**, and report the condition in Kannada-English:
    > *"Bay 4 alli truck KA-19 temperature 12 degree hogide, seal damage aagide!"*
-4. As **ColdChain Sathi** starts responding (watch **`TTFA < 1000 ms`** turn green in the top bar), **interrupt mid-sentence (barge-in)**:  
+3. **Mid-Sentence Barge-In:** While ColdChain Sathi speaks (with **`TTFA < 1000 ms`** in the top bar), interrupt mid-sentence:
    > *"Wait—cooling 20 mins munche stop aaytu!"*
-5. Observe **`SOP-CC-04`** populate in the **Grounded SOP Citation Card** and the **Read-Back Confirmation Card** illuminate in amber while Sathi reads back the plan and waits for your spoken confirmation.
-6. Confirm verbally:  
-   > *"Haudu, confirm maadi!"*
-7. Watch all 3 write actions execute live:
-   - `EXC-901` logged with **1 FPS photo snapshot + UTC timestamp + SHA-256 hash**
-   - **`Bay B2`** (`2–8°C`, `150m`) switched from `AVAILABLE` → **`RESERVED`**
-   - **`QA-401`** dispatched to the **QA Officer Escalation Inbox** with status **`PENDING_QA_DISPOSITION`**
-8. Click **`Approve Quarantine`** in the **QA Officer Escalation Inbox** to demonstrate strict human-in-the-loop pharmaceutical disposition.
+4. **Cross-Language RAG + Read-Back Gate:** Watch **`SOP-CC-04`** appear in the **Grounded SOP Citation Card** and the **Read-Back Confirmation Card** illuminate in amber awaiting your confirmation.
+5. **Confirm by Voice:** Say *"Haudu, confirm maadi!"* and watch all 3 write actions execute live (`EXC-901` photo + `SHA-256` hash, `Bay B2` → `RESERVED`, `QA-401` → `PENDING_QA_DISPOSITION`).
+6. **Human-in-the-Loop QA Disposition:** In the **QA Officer Escalation Inbox**, click **`Approve Quarantine`** to transition `Batch #402` to **`QUARANTINED`**.
 
 ---
 
