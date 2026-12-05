@@ -1,0 +1,42 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: coldchain-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coldchain
+      POSTGRES_PASSWORD: coldchain_pass
+      POSTGRES_DB: coldchain_sathi
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coldchain -d coldchain_sathi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: coldchain-sathi-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_LIVE_MODEL: "${GEMINI_LIVE_MODEL:-gemini-3.8-live}"
+      GEMINI_EMBEDDING_MODEL: "${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}"
+      DATABASE_URL: "postgresql://coldchain:coldchain_pass@db:5432/coldchain_sathi"
+      GCS_BUCKET_NAME: "${GCS_BUCKET_NAME:-}"
+    volumes:
+      - ./backend/evidence:/app/backend/evidence
+
+volumes:
+  pgdata:

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Environment Secrets & GCP Credentials
+.env
+.env.*
+!.env.example
+*service-account*.json
+*credentials*.json
+*.pem
+*.key
+
+# Local Databases & Webcam Evidence Photos
+backend/data/*.db
+backend/data/*.db-journal
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/evidence/*.jpg
+backend/evidence/*.jpeg
+backend/evidence/*.png
+backend/evidence/*.webp
+
+# Frontend Build & Dependencies
+frontend/node_modules/
+frontend/dist/
+.DS_Store
