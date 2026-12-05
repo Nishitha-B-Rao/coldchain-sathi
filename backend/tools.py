@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -252,7 +253,7 @@ async def execute_tool_call(
     if name == "search_coldchain_sops":
         query = str(args.get("query") or "pharmaceutical vaccine temperature excursion >8C")
         query_vec, emb_model = embed_query(query)
-        matches = target_db.search_sops(query_vec, top_k=2)
+        matches = target_db.search_sops(query_vec, top_k=4)
 
         # Ensure vector-space consistency if offline fallback runs against gemini-embedding-2 DB rows
         if matches and emb_model == "deterministic-local-768" and matches[0]["embedding_model"] != "deterministic-local-768":
@@ -262,7 +263,16 @@ async def execute_tool_call(
                 sim = cosine_similarity(query_vec, _deterministic_domain_embedding(sop_txt))
                 re_scored.append({**sop, "embedding_model": emb_model, "similarity": round(max(0.0, min(1.0, sim)), 4)})
             re_scored.sort(key=lambda item: item["similarity"], reverse=True)
-            matches = re_scored[:2]
+            matches = re_scored[:4]
+
+        # Domain rule guard: if query specifies >=15 mins or >10C, rank SOP-CC-04 (>15m) ahead of SOP-CC-01 (<15m)
+        min_match = re.search(r"(\d+)\s*(?:min|mins|minute|minutes)", query.lower())
+        deg_match = re.search(r"(\d+(?:\.\d+)?)\s*°?\s*c\b", query.lower())
+        mins_val = int(min_match.group(1)) if min_match else 0
+        deg_val = float(deg_match.group(1)) if deg_match else 0.0
+        if (mins_val >= 15 or deg_val > 10.0) and any(m["sop_id"] == "SOP-CC-04" for m in matches):
+            matches.sort(key=lambda m: (0 if m["sop_id"] == "SOP-CC-04" else 1, -m["similarity"]))
+        matches = matches[:2]
 
         state.total_sop_queries += 1
 
@@ -370,9 +380,9 @@ async def execute_tool_call(
         }
         state.pending_confirmation = staged_payload
         state.staged_at_ts = time.monotonic()
-        state.confirmation_unlocked = False
-        state.confirmation_logged_to_timeline = False
-        state.executed_writes.clear()
+        if not state.confirmation_unlocked:
+            state.confirmation_logged_to_timeline = False
+            state.executed_writes.clear()
 
         target_db.append_timeline_event(
             shipment_id=canonical_shipment_id,
@@ -592,7 +602,11 @@ async def execute_tool_call(
         shipment_id = shipment["shipment_id"] if shipment else raw_shipment
 
         latest_exc = state.latest_excursion or target_db.get_latest_excursion(shipment_id)
-        excursion_id = str(args.get("excursion_id") or (latest_exc["excursion_id"] if latest_exc else "EXC-901"))
+        raw_exc_id = str(args.get("excursion_id") or "").strip()
+        if re.match(r"^EXC-\d+$", raw_exc_id):
+            excursion_id = raw_exc_id
+        else:
+            excursion_id = latest_exc["excursion_id"] if latest_exc else "EXC-901"
 
         idem_key = f"notify_qa_manager:{shipment_id}:{excursion_id}"
         if idem_key in state.executed_writes:
