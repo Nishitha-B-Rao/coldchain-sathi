@@ -325,7 +325,6 @@ export const App: React.FC = () => {
     (jpegDataUrl: string) => {
       latestCameraFrameRef.current = jpegDataUrl;
       sendWsJson({ type: 'video_frame', data: jpegDataUrl });
-      setTelemetry((prev) => ({ ...prev, video_frames_sent: prev.video_frames_sent + 1 }));
     },
     [sendWsJson]
   );
@@ -370,8 +369,8 @@ export const App: React.FC = () => {
           } [Seal: ${v.seal_condition}]`
         );
 
-        // If Gemini Live WebSocket is connected, prompt Sathi with the exact visual reading so it speaks back immediately!
-        if (wsStatus === 'connected') {
+        // Only forward into Gemini Live voice stream if Live Mic is currently ON (keeps Detect Reefer Pic a pure 1-shot scan otherwise!)
+        if (wsStatus === 'connected' && isMicOn) {
           const activeTruck = v.matched_shipment?.truck_number ?? snapshot.active_shipment?.truck_number ?? 'KA-19';
           const tempPhrase =
             v.detected_temp_c !== null ? `showing ${v.detected_temp_c}°C` : 'shown on camera';
@@ -386,7 +385,7 @@ export const App: React.FC = () => {
         setIsScanningFrame(false);
       }
     },
-    [appendTranscript, sendWsJson, snapshot.active_shipment, wsStatus]
+    [appendTranscript, isMicOn, sendWsJson, snapshot.active_shipment, wsStatus]
   );
 
   const handleSelectShipment = useCallback(async (shipmentIdOrTruck: string) => {
@@ -407,10 +406,15 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handleToggleMic = useCallback(() => {
-    if (isMicOn) stopMic();
-    else startMic();
-  }, [isMicOn, startMic, stopMic]);
+  const handleToggleMic = useCallback(async () => {
+    if (isMicOn) {
+      stopMic();
+      sendWsJson({ type: 'stop_live_session' });
+    } else {
+      sendWsJson({ type: 'start_live_session' });
+      await startMic();
+    }
+  }, [isMicOn, sendWsJson, startMic, stopMic]);
 
   const handleRunGuidedStep = useCallback(
     async (step: 'detect_and_stage' | 'confirm_and_execute', currentFrame: string | null) => {

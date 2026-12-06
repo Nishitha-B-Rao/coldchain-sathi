@@ -225,8 +225,9 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
     return jpegUrl;
   }, [activeShipment, detectedTempC, isCameraOn, simulateGaugeHud, uploadedPhotoUrl]);
 
-  // Continuous 1 FPS background stream to Gemini 3.8 Live WebSocket
+  // Continuous 1 FPS stream to Gemini 3.8 Live ONLY while Live Mic is ON (₹0 idle camera preview!)
   useEffect(() => {
+    if (!isMicOn) return;
     const interval = window.setInterval(() => {
       if (!isCameraOn && !uploadedPhotoUrl && !simulateGaugeHud) return;
       const jpegUrl = captureCurrentFrameJpeg();
@@ -237,7 +238,7 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [captureCurrentFrameJpeg, isCameraOn, onVideoFrameBase64, simulateGaugeHud, uploadedPhotoUrl]);
+  }, [captureCurrentFrameJpeg, isCameraOn, isMicOn, onVideoFrameBase64, simulateGaugeHud, uploadedPhotoUrl]);
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -448,7 +449,15 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
                 : 'bg-slate-500'
             } transition-all`}
           />
-          <span>{isCameraOn ? 'LIVE WEBCAM • 1 FPS TO GEMINI' : uploadedPhotoUrl ? 'PHOTO LOADED' : 'CAM OFF'}</span>
+          <span>
+            {isCameraOn
+              ? isMicOn
+                ? 'LIVE WEBCAM • 1 FPS TO GEMINI'
+                : 'WEBCAM PREVIEW (MIC OFF • 0 TOKENS)'
+              : uploadedPhotoUrl
+              ? 'PHOTO LOADED'
+              : 'CAM OFF'}
+          </span>
           <span className="text-slate-400 font-mono text-[11px]">({framesSent}f)</span>
         </div>
 
