@@ -93,21 +93,25 @@
   </div>
 
   <div class="controls">
-    <button onclick="setPreset('KA-19 • BAY 4','12.0°C','BATCH #402 • VACCINES (2–8°C)','SEAL STATUS: BROKEN / DAMAGED','#ef4444')">Demo 1: 12.0°C Excursion</button>
-    <button onclick="setPreset('MH-12 • BAY 1','9.2°C','BATCH #405 • INSULIN (2–8°C)','SEAL INTACT • 5 MIN DOOR OPEN','#f59e0b')">Demo 2: 9.2°C Minor</button>
-    <button onclick="setPreset('KA-19 • BAY 4','0.5°C','BATCH #402 • VACCINES (2–8°C)','FREEZE ALERT < 2°C','#38bdf8')">Demo 3: 0.5°C Freeze</button>
+    <button onclick="setPreset('MH-12 • BAY 1','4.5°C','BATCH #405 • INSULIN (2–8°C)','SEAL STATUS: INTACT / VERIFIED','#10b981','#10b981')">Normal: 4.5°C (No Issue)</button>
+    <button onclick="setPreset('KA-19 • BAY 4','12.0°C','BATCH #402 • VACCINES (2–8°C)','SEAL STATUS: BROKEN / DAMAGED','#ef4444','#f59e0b')">Excursion: 12.0°C (KA-19)</button>
+    <button onclick="setPreset('MH-12 • BAY 1','9.2°C','BATCH #405 • INSULIN (2–8°C)','SEAL INTACT • 5 MIN DOOR OPEN','#f59e0b','#f59e0b')">Minor: 9.2°C (&lt;15m)</button>
+    <button onclick="setPreset('KA-19 • BAY 4','0.5°C','BATCH #402 • VACCINES (2–8°C)','FREEZE ALERT &lt; 2°C','#38bdf8','#38bdf8')">Freeze: 0.5°C (&lt;2°C)</button>
   </div>
 
   <script>
-    function setPreset(truck, temp, batch, seal, color) {
+    function setPreset(truck, temp, batch, seal, color, sealBg) {
       document.getElementById('truck').textContent = 'TRUCK: ' + truck;
       const t = document.getElementById('temp');
       t.textContent = temp;
       t.style.color = color;
       t.style.borderColor = color;
+      t.style.textShadow = '0 0 18px ' + color;
       document.getElementById('panel').style.borderColor = color;
       document.getElementById('batch').textContent = batch;
-      document.getElementById('seal').textContent = seal;
+      const s = document.getElementById('seal');
+      s.textContent = seal;
+      s.style.background = sealBg || '#f59e0b';
     }
   </script>
 </body>
