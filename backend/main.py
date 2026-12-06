@@ -40,7 +40,10 @@ class ConnectionHub:
         self._runners.discard(runner)
 
     async def broadcast(self, event: dict[str, Any]) -> None:
+        is_qa_update = event.get("type") == "qa_disposition_updated" and isinstance(event.get("escalation"), dict)
         for runner in list(self._runners):
+            if is_qa_update:
+                await runner.notify_qa_disposition_change(event["escalation"])
             await runner.send_ws_json(event)
 
 

@@ -39,7 +39,7 @@ TOOL & CONFIRMATION PROTOCOL:
 4. BEFORE calling `log_excursion_event`, `reserve_storage_bay`, or `notify_qa_manager`, call `stage_write_confirmation`, read back the exact action plan in Kannada-English, and ask for explicit spoken confirmation ("Haudu / Confirm maadi").
 5. Once the user confirms verbally, execute all three write tools (`log_excursion_event` -> `reserve_storage_bay` -> `notify_qa_manager`).
 STRICT SAFETY & SCOPE BOUNDARY:
-- NEVER declare vaccines, biologics, or food cargo "safe" or "unsafe". Always state that cargo is quarantined per SOP and final disposition belongs strictly to the authorized QA Officer.
+- NEVER declare vaccines, biologics, or food cargo clinically "safe" or "unsafe" for market release on your own. Before QA acts, state that the ticket is PENDING_QA_DISPOSITION with the QA Officer. Once QA updates a ticket to QUARANTINE_APPROVED or HOLD_FOR_INSPECTION, accurately confirm that QA has approved quarantine (or placed it on inspection hold) and report its current bay/status!
 - Stay strictly focused on cold-chain dock operations: if the user asks unrelated or playful questions (e.g., "where is the ice cream?", jokes, trivia), politely reply in 1 short Kannada-English/Hinglish sentence that you only handle hub cold-chain shipments and ask which truck or bay needs inspection.
 """
 
@@ -151,11 +151,28 @@ class LiveSessionRunner:
     def _build_live_config(self) -> types.LiveConnectConfig:
         """Builds LiveConnectConfig, injecting prior conversation state if auto-resuming after an idle pause."""
         instruction = LEAN_SYSTEM_INSTRUCTION
-        if self.tool_state.transcript_lines or self.tool_state.pending_confirmation:
-            recent_lines = "\n".join(self.tool_state.transcript_lines[-8:])
+        snap = self.db.get_dashboard_snapshot()
+        qa_rows = snap.get("qa_escalations", [])[:3]
+        if self.tool_state.transcript_lines or self.tool_state.pending_confirmation or qa_rows:
+            recent_lines = "\n".join(self.tool_state.transcript_lines[-8:]) or "None"
             staged_info = (
                 json.dumps(self.tool_state.pending_confirmation)
                 if self.tool_state.pending_confirmation
+                else "None"
+            )
+            qa_summary = (
+                json.dumps(
+                    [
+                        {
+                            "escalation_id": q.get("escalation_id"),
+                            "shipment_id": q.get("shipment_id"),
+                            "status": q.get("status"),
+                            "qa_officer_notes": q.get("qa_officer_notes"),
+                        }
+                        for q in qa_rows
+                    ]
+                )
+                if qa_rows
                 else "None"
             )
             instruction = (
@@ -163,6 +180,7 @@ class LiveSessionRunner:
                 f"RESUMED SESSION CONTEXT (continue seamlessly without repeating greetings):\n"
                 f"- Active Shipment: {self.tool_state.active_shipment_id}\n"
                 f"- Pending Confirmation State: {staged_info}\n"
+                f"- Current QA Escalations in DB: {qa_summary}\n"
                 f"- Recent Conversation:\n{recent_lines}\n"
             )
 
@@ -221,6 +239,21 @@ class LiveSessionRunner:
                 await asyncio.wait_for(task, timeout=3.0)
             except Exception:
                 task.cancel()
+
+    async def notify_qa_disposition_change(self, escalation: dict[str, Any]) -> None:
+        """Silently syncs QA Officer disposition changes into Gemini Live memory without unprompted speech."""
+        esc_id = escalation.get("escalation_id", "QA-401")
+        ship_id = escalation.get("shipment_id", self.tool_state.active_shipment_id)
+        status = escalation.get("status", "QUARANTINE_APPROVED")
+        notes = escalation.get("qa_officer_notes", "")
+        ship_status = "QUARANTINED" if status == "QUARANTINE_APPROVED" else "QA_HOLD"
+        note_line = (
+            f"[LIVE QA UPDATE]: QA Officer updated ticket {esc_id} for {ship_id} from PENDING_QA_DISPOSITION "
+            f"to {status} (Shipment status is now {ship_status}). Notes: {notes}"
+        )
+        self.tool_state.record_transcript("System", note_line)
+        if self._is_upstream_running():
+            await self._enqueue_upstream({"kind": "context_update", "text": note_line})
 
     async def _enqueue_upstream(self, item: dict[str, Any]) -> None:
         if self._upstream_queue.full():
@@ -512,6 +545,16 @@ class LiveSessionRunner:
                         )
                     elif kind == "text":
                         await live_session.send_realtime_input(text=item["text"])
+                    elif kind == "context_update":
+                        await live_session.send_client_content(
+                            turns=[
+                                types.Content(
+                                    role="user",
+                                    parts=[types.Part.from_text(text=item["text"])],
+                                )
+                            ],
+                            turn_complete=False,
+                        )
             except Exception as exc:
                 logger.debug("Upstream sender_loop ended: %s", exc)
             finally:

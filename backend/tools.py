@@ -245,6 +245,11 @@ async def execute_tool_call(
                 ],
             }
         state.active_shipment_id = shipment["shipment_id"]
+        snap = target_db.get_dashboard_snapshot()
+        ship_id = shipment["shipment_id"]
+        ship_qa = [q for q in snap.get("qa_escalations", []) if q.get("shipment_id") == ship_id]
+        ship_exc = [e for e in snap.get("excursions", []) if e.get("shipment_id") == ship_id]
+        reserved_bays = [b for b in snap.get("cold_bays", []) if b.get("reserved_for_shipment") == ship_id]
         await emit_session(
             {
                 "type": "shipment_selected",
@@ -252,7 +257,13 @@ async def execute_tool_call(
                 "tool": name,
             }
         )
-        return {"found": True, "shipment": shipment}
+        return {
+            "found": True,
+            "shipment": shipment,
+            "latest_qa_escalation": ship_qa[0] if ship_qa else None,
+            "latest_excursion": ship_exc[0] if ship_exc else None,
+            "reserved_bays": reserved_bays,
+        }
 
     # ------------------------------------------------------------------
     # 2. NON-BLOCKING READ: search_coldchain_sops

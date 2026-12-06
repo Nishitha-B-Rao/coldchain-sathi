@@ -326,7 +326,7 @@ export const App: React.FC = () => {
       latestCameraFrameRef.current = jpegDataUrl;
       sendWsJson({ type: 'video_frame', data: jpegDataUrl });
     },
-    [sendWsJson]
+    [appendTranscript, sendWsJson]
   );
 
   const handleScanCurrentFrame = useCallback(
@@ -565,6 +565,7 @@ export const App: React.FC = () => {
         decision,
         qa_officer_notes: notes,
       });
+      appendTranscript('system', `QA Officer updated ${escalationId} → ${decision}`);
 
       if (!sentViaWs) {
         const res = await fetch(`/api/qa/${encodeURIComponent(escalationId)}/decision`, {
@@ -578,7 +579,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [sendWsJson]
+    [appendTranscript, sendWsJson]
   );
 
   const handleResetDemo = useCallback(async () => {
