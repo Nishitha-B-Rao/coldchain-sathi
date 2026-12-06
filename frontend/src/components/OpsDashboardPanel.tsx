@@ -480,11 +480,15 @@ export const OpsDashboardPanel: React.FC<OpsDashboardPanelProps> = ({
                         isPending
                           ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40 animate-pulse'
                           : esc.status === 'QUARANTINE_APPROVED'
-                          ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
-                          : 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40'
+                          ? 'bg-emerald-600 text-white border border-emerald-400 shadow-sm'
+                          : 'bg-amber-600 text-white border border-amber-400 shadow-sm'
                       }`}
                     >
-                      {esc.status}
+                      {esc.status === 'QUARANTINE_APPROVED'
+                        ? '✓ QUARANTINE APPROVED'
+                        : esc.status === 'HOLD_FOR_INSPECTION'
+                        ? '⏸ ON QA HOLD'
+                        : esc.status}
                     </span>
                   </div>
 
@@ -508,29 +512,33 @@ export const OpsDashboardPanel: React.FC<OpsDashboardPanelProps> = ({
                   </div>
 
                   {/* Human-in-the-loop QA Officer Action Buttons */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Authorized QA Officer Action:
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      {isPending
+                        ? 'Authorized QA Officer Action:'
+                        : `Final QA Disposition Recorded: ${esc.status.replace(/_/g, ' ')}`}
                     </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         disabled={submittingQaId === esc.escalation_id || esc.status === 'QUARANTINE_APPROVED'}
                         onClick={() => handleDecision(esc.escalation_id, 'QUARANTINE_APPROVED')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition disabled:opacity-60"
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>Approve Quarantine</span>
+                        <span>
+                          {esc.status === 'QUARANTINE_APPROVED' ? 'Quarantine Approved ✓' : 'Approve Quarantine'}
+                        </span>
                       </button>
 
                       <button
                         type="button"
                         disabled={submittingQaId === esc.escalation_id || esc.status === 'HOLD_FOR_INSPECTION'}
                         onClick={() => handleDecision(esc.escalation_id, 'HOLD_FOR_INSPECTION')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition disabled:opacity-60"
                       >
                         <PauseCircle className="h-3.5 w-3.5" />
-                        <span>Hold</span>
+                        <span>{esc.status === 'HOLD_FOR_INSPECTION' ? 'Placed on Hold ✓' : 'Hold'}</span>
                       </button>
                     </div>
                   </div>

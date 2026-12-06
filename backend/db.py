@@ -911,6 +911,14 @@ class ColdChainDatabase:
                     )
                     cur.execute(
                         """
+                        UPDATE response_actions
+                        SET summary = REPLACE(summary, 'PENDING_QA_DISPOSITION', %s)
+                        WHERE shipment_id = %s AND action_type = 'QA_ESCALATION';
+                        """,
+                        (decision, shipment_id),
+                    )
+                    cur.execute(
+                        """
                         INSERT INTO response_actions (
                             action_id, shipment_id, action_type, summary,
                             confirmed_by_voice, metadata_json, executed_at_utc
@@ -958,6 +966,14 @@ class ColdChainDatabase:
                 conn.execute(
                     "UPDATE shipments SET status = ?, updated_at = ? WHERE shipment_id = ?",
                     (shipment_status, now, shipment_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE response_actions
+                    SET summary = REPLACE(summary, 'PENDING_QA_DISPOSITION', ?)
+                    WHERE shipment_id = ? AND action_type = 'QA_ESCALATION';
+                    """,
+                    (decision, shipment_id),
                 )
                 conn.execute(
                     """

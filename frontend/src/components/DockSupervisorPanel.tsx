@@ -28,6 +28,7 @@ import type {
 interface DockSupervisorPanelProps {
   activeShipment: Shipment | null;
   pendingConfirmation: PendingConfirmation | null;
+  latestQaStatus: string | null;
   hasActiveExcursion: boolean;
   detectedTempC: number | null;
   visionResult: VisionDetectionResult | null;
@@ -56,6 +57,7 @@ interface DockSupervisorPanelProps {
 export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
   activeShipment,
   pendingConfirmation,
+  latestQaStatus,
   hasActiveExcursion,
   detectedTempC,
   visionResult,
@@ -260,11 +262,17 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
     }
   };
 
+  const isQaResolved =
+    activeShipment?.status === 'QUARANTINED' ||
+    activeShipment?.status === 'QA_HOLD' ||
+    (latestQaStatus !== null && latestQaStatus !== 'PENDING_QA_DISPOSITION');
+
   const showRedExcursionAlert =
-    hasActiveExcursion ||
-    (pendingConfirmation !== null && pendingConfirmation.status !== 'CANCELLED') ||
-    visionResult?.is_excursion === true ||
-    activeShipment?.status === 'EXCURSION';
+    !isQaResolved &&
+    (hasActiveExcursion ||
+      (pendingConfirmation !== null && pendingConfirmation.status !== 'CANCELLED') ||
+      visionResult?.is_excursion === true ||
+      activeShipment?.status === 'EXCURSION');
 
   const displayTemp = visionResult?.detected_temp_c ?? detectedTempC;
 
@@ -484,6 +492,18 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
           </div>
         )}
 
+        {/* Resolved QA Quarantine Banner on Camera */}
+        {isQaResolved && (
+          <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-emerald-600/95 backdrop-blur text-white shadow-lg border border-emerald-400/50 text-xs font-bold">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>
+                QA Disposition Complete: {latestQaStatus ?? activeShipment?.status} ({activeShipment?.shipment_id ?? 'Batch #402'})
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Dynamic Red Excursion Alert Overlay */}
         {showRedExcursionAlert && (
           <div className="absolute bottom-3 inset-x-3 flex flex-col gap-1 px-3.5 py-2 rounded-xl bg-red-600/95 backdrop-blur text-white shadow-lg border border-red-400/50">
@@ -699,7 +719,8 @@ export const DockSupervisorPanel: React.FC<DockSupervisorPanelProps> = ({
                 2. Bay to Reserve: {pendingConfirmation.target_bay_id} for {pendingConfirmation.shipment_id}
               </li>
               <li>
-                3. QA Notification: Cite {pendingConfirmation.sop_id} (PENDING_QA_DISPOSITION)
+                3. QA Notification: Cite {pendingConfirmation.sop_id} (
+                {latestQaStatus ?? 'PENDING_QA_DISPOSITION'})
               </li>
             </ul>
 

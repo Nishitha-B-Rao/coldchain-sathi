@@ -31,8 +31,9 @@ TOOL & CONFIRMATION PROTOCOL:
 3. If the user interrupts mid-sentence with new facts (e.g., "Cooling 20 mins munche stop aaytu"), immediately recalculate SOP thresholds!
 4. BEFORE calling `log_excursion_event`, `reserve_storage_bay`, or `notify_qa_manager`, call `stage_write_confirmation`, read back the exact action plan in Kannada-English, and ask for explicit spoken confirmation ("Haudu / Confirm maadi").
 5. Once the user confirms verbally, execute all three write tools (`log_excursion_event` -> `reserve_storage_bay` -> `notify_qa_manager`).
-STRICT SAFETY BOUNDARY:
+STRICT SAFETY & SCOPE BOUNDARY:
 - NEVER declare vaccines, biologics, or food cargo "safe" or "unsafe". Always state that cargo is quarantined per SOP and final disposition belongs strictly to the authorized QA Officer.
+- Stay strictly focused on cold-chain dock operations: if the user asks unrelated or playful questions (e.g., "where is the ice cream?", jokes, trivia), politely reply in 1 short Kannada-English/Hinglish sentence that you only handle hub cold-chain shipments and ask which truck or bay needs inspection.
 """
 
 
@@ -313,6 +314,31 @@ class LiveSessionRunner:
                         await live_session.send_realtime_input(
                             text="Beda / Cancel! Do NOT execute the staged write actions. Stand by for updated instructions."
                         )
+
+                    elif mtype == "qa_decision":
+                        esc_id = str(msg.get("escalation_id") or "").strip()
+                        decision = str(msg.get("decision") or "QUARANTINE_APPROVED").strip()
+                        notes = str(
+                            msg.get("qa_officer_notes")
+                            or "QA Officer verified SHA-256 photo evidence & recorded disposition."
+                        )
+                        if esc_id:
+                            try:
+                                updated = self.db.update_qa_disposition(
+                                    escalation_id=esc_id,
+                                    decision=decision,
+                                    qa_officer_notes=notes,
+                                )
+                                snapshot = self.db.get_dashboard_snapshot()
+                                await self.broadcast_global(
+                                    {
+                                        "type": "qa_disposition_updated",
+                                        "escalation": updated,
+                                        "snapshot": snapshot,
+                                    }
+                                )
+                            except Exception as qa_exc:
+                                logger.warning("WS qa_decision failed for %s: %s", esc_id, qa_exc)
 
                     elif mtype == "ping":
                         await self.send_ws_json({"type": "pong", "ts": msg.get("ts")})

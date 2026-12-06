@@ -278,7 +278,14 @@ export const App: React.FC = () => {
             case 'qa_escalated':
             case 'qa_disposition_updated':
               if (msg.snapshot) {
-                setSnapshot(msg.snapshot);
+                setSnapshot((prev) => {
+                  const currentId = prev.active_shipment?.shipment_id;
+                  const nextSnap = msg.snapshot as DashboardSnapshot;
+                  const matchedActive = currentId
+                    ? nextSnap.shipments.find((s) => s.shipment_id === currentId) ?? nextSnap.active_shipment
+                    : nextSnap.active_shipment;
+                  return { ...nextSnap, active_shipment: matchedActive };
+                });
               }
               break;
 
@@ -510,23 +517,64 @@ export const App: React.FC = () => {
 
   const handleQaDecision = useCallback(
     async (escalationId: string, decision: 'QUARANTINE_APPROVED' | 'HOLD_FOR_INSPECTION') => {
-      const res = await fetch(`/api/qa/${encodeURIComponent(escalationId)}/decision`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          decision,
-          qa_officer_notes:
-            decision === 'QUARANTINE_APPROVED'
-              ? 'QA Officer verified SHA-256 photo evidence & approved quarantine transfer per SOP.'
-              : 'QA Officer placed shipment on formal inspection hold pending thermal logger download.',
-        }),
+      const notes =
+        decision === 'QUARANTINE_APPROVED'
+          ? 'QA Officer verified SHA-256 photo evidence & approved quarantine transfer per SOP.'
+          : 'QA Officer placed shipment on formal inspection hold pending thermal logger download.';
+      const nextShipStatus = decision === 'QUARANTINE_APPROVED' ? 'QUARANTINED' : 'QA_HOLD';
+      const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+      // 1. Instant optimistic UI update so status transitions immediately across all cards
+      setSnapshot((prev) => {
+        const targetEsc = prev.qa_escalations.find((e) => e.escalation_id === escalationId);
+        const targetShipId = targetEsc?.shipment_id ?? prev.active_shipment?.shipment_id ?? 'Batch #402';
+        const updatedEscalations = prev.qa_escalations.map((e) =>
+          e.escalation_id === escalationId
+            ? { ...e, status: decision, qa_officer_notes: notes, updated_at_utc: nowIso }
+            : e
+        );
+        const updatedShipments = prev.shipments.map((s) =>
+          s.shipment_id === targetShipId ? { ...s, status: nextShipStatus, updated_at: nowIso } : s
+        );
+        const updatedActive =
+          prev.active_shipment?.shipment_id === targetShipId
+            ? { ...prev.active_shipment, status: nextShipStatus, updated_at: nowIso }
+            : prev.active_shipment;
+        const updatedActions = prev.actions.map((a) =>
+          a.shipment_id === targetShipId && a.action_type === 'QA_ESCALATION'
+            ? { ...a, summary: a.summary.replace('PENDING_QA_DISPOSITION', decision) }
+            : a
+        );
+        return {
+          ...prev,
+          active_shipment: updatedActive,
+          shipments: updatedShipments,
+          qa_escalations: updatedEscalations,
+          actions: updatedActions,
+        };
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.snapshot) setSnapshot(data.snapshot);
+
+      // 2. Execute over the pinned /ws/live WebSocket first (guarantees same Cloud Run instance!) + REST fallback
+      const sentViaWs = sendWsJson({
+        type: 'qa_decision',
+        escalation_id: escalationId,
+        decision,
+        qa_officer_notes: notes,
+      });
+
+      if (!sentViaWs) {
+        const res = await fetch(`/api/qa/${encodeURIComponent(escalationId)}/decision`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, qa_officer_notes: notes }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.snapshot) setSnapshot(data.snapshot);
+        }
       }
     },
-    []
+    [sendWsJson]
   );
 
   const handleResetDemo = useCallback(async () => {
@@ -613,6 +661,7 @@ export const App: React.FC = () => {
           <DockSupervisorPanel
             activeShipment={snapshot.active_shipment}
             pendingConfirmation={pendingConfirmation}
+            latestQaStatus={snapshot.qa_escalations[0]?.status ?? null}
             hasActiveExcursion={snapshot.excursions.length > 0}
             detectedTempC={detectedTempC}
             visionResult={visionResult}
