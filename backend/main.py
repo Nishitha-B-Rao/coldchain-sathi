@@ -235,10 +235,11 @@ async def analyze_camera_frame(req: AnalyzeFrameRequest) -> dict[str, Any]:
     if parsed is None:
         raise HTTPException(status_code=502, detail=f"Gemini Vision analysis failed: {last_err}")
 
-    # Match truck/batch against the 6 registered shipments if visible, else keep active shipment
+    # Match truck/batch against the 6 registered shipments if visible; flag explicitly if an unknown plate is detected!
     detected_label = str(parsed.get("detected_truck_or_batch") or "").strip()
     matched_shipment = db.get_shipment(detected_label) if detected_label else None
-    if not matched_shipment:
+    unregistered_truck = bool(detected_label) and (matched_shipment is None)
+    if not matched_shipment and not unregistered_truck:
         matched_shipment = db.get_shipment(req.active_shipment_id) or db.get_shipment("Batch #402")
 
     temp_val = parsed.get("detected_temp_c")
@@ -277,9 +278,22 @@ async def analyze_camera_frame(req: AnalyzeFrameRequest) -> dict[str, Any]:
             detail=result["visual_summary"],
         )
 
+    if unregistered_truck:
+        warn_msg = (
+            f"Unregistered vehicle/batch '{detected_label}' detected on camera — not in today's 6-truck Hub ERP Manifest. "
+            "Hold vehicle at gate and verify dispatch papers before unloading."
+        )
+        db.append_timeline_event(
+            shipment_id=detected_label,
+            stage="STORAGE_UNAVAILABLE",
+            title=f"Unregistered truck '{detected_label}' flagged at dock",
+            detail=warn_msg,
+        )
+        await hub.broadcast({"type": "system_warning", "code": "UNREGISTERED_TRUCK", "message": warn_msg})
+
     snapshot = db.get_dashboard_snapshot()
     await hub.broadcast({"type": "vision_detected", "vision": result, "snapshot": snapshot})
-    return {**result, "snapshot": snapshot}
+    return {**result, "unregistered_truck": unregistered_truck, "snapshot": snapshot}
 
 
 @app.post("/api/cancel-confirmation")

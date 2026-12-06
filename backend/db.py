@@ -420,51 +420,64 @@ class ColdChainDatabase:
                 conn.commit()
 
     def get_shipment(self, identifier: str) -> dict[str, Any] | None:
-        raw = identifier.strip()
-        like_pat = f"%{raw}%"
-        digits = "".join(ch for ch in raw if ch.isdigit())
-        digit_pat = f"%{digits}%" if digits else like_pat
+        import re
 
-        if self.backend_mode == "postgresql+pgvector":
-            with self._pg_conn() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT * FROM shipments
-                        WHERE LOWER(shipment_id) = LOWER(%s)
-                           OR LOWER(truck_number) = LOWER(%s)
-                           OR LOWER(bay_location) = LOWER(%s)
-                           OR shipment_id ILIKE %s
-                           OR truck_number ILIKE %s
-                           OR bay_location ILIKE %s
-                           OR shipment_id ILIKE %s
-                           OR truck_number ILIKE %s
-                        ORDER BY CASE WHEN shipment_id = 'Batch #402' THEN 0 ELSE 1 END
-                        LIMIT 1;
-                        """,
-                        (raw, raw, raw, like_pat, like_pat, like_pat, digit_pat, digit_pat),
-                    )
-                    row = cur.fetchone()
-                    return dict(row) if row else None
-        else:
-            with self._sqlite_lock, self._sqlite_conn() as conn:
-                row = conn.execute(
-                    """
-                    SELECT * FROM shipments
-                    WHERE LOWER(shipment_id) = LOWER(?)
-                       OR LOWER(truck_number) = LOWER(?)
-                       OR LOWER(bay_location) = LOWER(?)
-                       OR LOWER(shipment_id) LIKE LOWER(?)
-                       OR LOWER(truck_number) LIKE LOWER(?)
-                       OR LOWER(bay_location) LIKE LOWER(?)
-                       OR LOWER(shipment_id) LIKE LOWER(?)
-                       OR LOWER(truck_number) LIKE LOWER(?)
-                    ORDER BY CASE WHEN shipment_id = 'Batch #402' THEN 0 ELSE 1 END
-                    LIMIT 1;
-                    """,
-                    (raw, raw, raw, like_pat, like_pat, like_pat, digit_pat, digit_pat),
-                ).fetchone()
-                return dict(row) if row else None
+        raw = identifier.strip()
+        if not raw:
+            return None
+
+        # Check if input contains an explicit Indian vehicle state/plate prefix (e.g. KA-99, DL-01, MH 12)
+        plate_match = re.search(r"\b([A-Za-z]{2})[-\s]?(\d{1,4})\b", raw)
+        batch_match = re.search(r"(?:batch\s*#?\s*|#)(\d{2,5})\b", raw, flags=re.IGNORECASE)
+        bay_match = re.search(r"\bbay\s*([A-Za-z0-9]+)\b", raw, flags=re.IGNORECASE)
+
+        all_shipments = self.list_shipments()
+
+        # 1. Exact case-insensitive match on shipment_id, truck_number, or bay_location
+        lowered = raw.lower()
+        for s in all_shipments:
+            if (
+                s["shipment_id"].lower() == lowered
+                or s["truck_number"].lower() == lowered
+                or s["bay_location"].lower() == lowered
+            ):
+                return s
+
+        # 2. If user/camera specified a license plate (like KA-19 or DL-01), require BOTH state code AND number to match!
+        if plate_match and not batch_match:
+            norm_plate = f"{plate_match.group(1).upper()}-{int(plate_match.group(2)):02d}"
+            raw_plate = f"{plate_match.group(1).upper()}-{plate_match.group(2)}"
+            for s in all_shipments:
+                truck_up = s["truck_number"].upper()
+                if truck_up in {norm_plate, raw_plate}:
+                    return s
+            return None
+
+        # 3. Explicit Batch number match (e.g. "Batch 402", "#402", or bare 3-digit batch "402")
+        if batch_match or raw.isdigit():
+            b_num = batch_match.group(1) if batch_match else raw
+            for s in all_shipments:
+                if f"#{b_num}" in s["shipment_id"] or s["shipment_id"].endswith(b_num):
+                    return s
+            return None
+
+        # 4. Explicit Bay match (e.g. "Bay 4")
+        if bay_match:
+            target_bay = f"bay {bay_match.group(1).lower()}"
+            for s in all_shipments:
+                if s["bay_location"].lower() == target_bay:
+                    return s
+            return None
+
+        # 5. Substring match on full identifier (e.g. "KA-19 / BATCH #402")
+        for s in all_shipments:
+            if (
+                s["truck_number"].lower() in lowered
+                or s["shipment_id"].lower() in lowered
+            ):
+                return s
+
+        return None
 
     def list_shipments(self) -> list[dict[str, Any]]:
         if self.backend_mode == "postgresql+pgvector":

@@ -120,18 +120,29 @@ sequenceDiagram
 
 ---
 
-## Enterprise Hub Prerequisites (Pre-Seeded in `backend/seed.py`)
+## Prerequisites & Operational Data Boundary
 
-To mirror a real pharma warehouse connected to an enterprise WMS/ERP, the database initializes with:
-- **6 Scheduled Incoming Reefers:**
-  - **`Batch #402` (`KA-19`, `Bay 4`)** — *Vaccines (mRNA)*, Allowed: `2–8°C`
-  - **`Batch #405` (`MH-12`, `Bay 1`)** — *Insulin Glargine Pens*, Allowed: `2–8°C`
-  - **`Batch #409` (`TN-09`, `Bay 2`)** — *Rabies Immunoglobulin*, Allowed: `2–8°C`
-  - **`Batch #412` (`KA-01`, `Bay 6`)** — *Monoclonal Antibodies*, Allowed: `2–8°C`
-  - **`Batch #418` (`KA-53`, `Bay 7`)** — *Probiotic Dairy Cultures*, Allowed: `1–6°C`
-  - **`Batch #421` (`TS-07`, `Bay 9`)** — *Fresh Frozen Plasma (FFP)*, Allowed: `-25 to -18°C`
-- **4 Cold-Storage Quarantine Bays:** `Bay B1` (`OCCUPIED`, `90m`), **`Bay B2` (`AVAILABLE`, `2–8°C`, `150m`)**, `Bay B3` (`AVAILABLE`, `2–8°C`, `280m`), and `Bay F1` (`AVAILABLE`, `-25 to -18°C`, `210m`).
-- **8 English Cold-Chain SOPs (`SOP-CC-01` to `SOP-CC-08`):** Embedded via `gemini-embedding-2`, including **`SOP-CC-04`** (*Pharmaceutical Excursion `>8°C` for `>15 minutes`*).
+### 1. System & Cloud Prerequisites
+- **Google Cloud & Gemini API Access:** A GCP project with the **Generative Language API** enabled and a server-side `GEMINI_API_KEY` granting access to `gemini-3.8-live`, `gemini-3.8-flash`, and `gemini-embedding-2`.
+- **Client Device:** Any HTTPS-served mobile or desktop browser with microphone (`16 kHz` WebRTC audio) and camera (`1 FPS` JPEG capture) permissions.
+- **Persistence & Evidence Storage:** Supports **PostgreSQL 16 + `pgvector`** (`DATABASE_URL`) and **Google Cloud Storage** (`GCS_BUCKET_NAME`), with automatic zero-configuration fallback to an embedded `768d` cosine vector store and local `SHA-256` evidence directory for single-container deployments.
+
+### 2. Pre-Existing Enterprise Hub Data (`backend/seed.py`)
+Just like a live pharmaceutical distribution hub integrated with an **ERP / WMS / QMS**, the system initializes with reference master data while keeping all incident log tables (`excursion_events`, `response_actions`, `qa_escalations`, `incident_timeline`) completely empty at startup:
+
+| Pre-Loaded Dataset | Records | Details Stored | Enterprise Source |
+| :--- | :--- | :--- | :--- |
+| **Scheduled Reefers (`shipments`)** | **6 Trucks** | • **`Batch #402`** \| `KA-19` \| `Bay 4` \| *Vaccines (mRNA)* \| `2–8°C`<br>• **`Batch #405`** \| `MH-12` \| `Bay 1` \| *Insulin Glargine Pens* \| `2–8°C`<br>• **`Batch #409`** \| `TN-09` \| `Bay 2` \| *Rabies Immunoglobulin* \| `2–8°C`<br>• **`Batch #412`** \| `KA-01` \| `Bay 6` \| *Monoclonal Antibodies* \| `2–8°C`<br>• **`Batch #418`** \| `KA-53` \| `Bay 7` \| *Probiotic Dairy Cultures* \| `1–6°C`<br>• **`Batch #421`** \| `TS-07` \| `Bay 9` \| *Fresh Frozen Plasma (FFP)* \| `-25 to -18°C` | Dispatch ERP Manifest |
+| **Cold-Storage Bays (`cold_bays`)** | **4 Bays** | • `Bay B1` (`2–8°C`, `90m`, `OCCUPIED`)<br>• **`Bay B2` (`2–8°C`, `150m`, `AVAILABLE`)**<br>• `Bay B3` (`2–8°C`, `280m`, `AVAILABLE`)<br>• `Bay F1` (`-25 to -18°C`, `210m`, `AVAILABLE`) | Warehouse Management System (WMS) |
+| **Standard Operating Procedures (`sops`)** | **8 SOPs** | `SOP-CC-01` (`<15m` transient rise), `SOP-CC-02` (`<2°C` freeze), `SOP-CC-03` (broken seal), **`SOP-CC-04` (`>8°C` for `>15m`)**, `SOP-CC-05` (compressor failure), `SOP-CC-06` (deep-frozen `>-18°C`), `SOP-CC-07` (dairy `>6°C`), `SOP-CC-08` (QA governance) — indexed via `gemini-embedding-2` | Quality Management System (QMS) |
+
+### 3. Live Runtime Inputs Captured at the Loading Dock
+All operational assessments and database writes are computed dynamically at runtime from five live inputs:
+1. **Vehicle Plate / Batch Identifier:** Read visually from the camera frame or spoken by the supervisor (unregistered plates such as `KA-99` or `DL-01` are strictly rejected and flagged for gate verification).
+2. **Observed Temperature (`°C`) & Seal Condition:** Extracted from the live camera feed (`Detect Reefer Pic` / `1 FPS` stream) and preserved as a `SHA-256` hashed JPEG with a UTC timestamp.
+3. **Failure Duration & Context:** Spoken naturally in Kannada-English or Hinglish (including mid-sentence barge-in corrections, e.g., `<15 mins` → `SOP-CC-01` vs. `>15 mins` → `SOP-CC-04`).
+4. **Supervisor Read-Back Confirmation:** Explicit verbal or on-screen confirmation required before the backend unlocks `log_excursion_event`, `reserve_storage_bay`, and `notify_qa_manager` (with idempotent duplicate protection and cancel support).
+5. **Authorized QA Officer Disposition:** Final human-in-the-loop sign-off (`Approve Quarantine` or `Hold`) in the QA Escalation Inbox.
 
 ---
 

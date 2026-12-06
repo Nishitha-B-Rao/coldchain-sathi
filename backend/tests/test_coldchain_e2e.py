@@ -31,6 +31,11 @@ def test_end_to_end_tools_and_confirmation_gate() -> None:
         assert ship["shipment"]["shipment_id"] == "Batch #402"
         assert ship["shipment"]["allowed_range"] == "2–8°C"
 
+        # 1b. Unknown trucks (including overlapping digits like DL-01 or RJ-19 or KA-99) must NOT false-match!
+        for unknown_plate in ("KA-99", "DL-01", "RJ-19", "Batch #999"):
+            unk = await execute_tool_call("get_shipment_details", {"shipment_id_or_truck": unknown_plate}, state, noop_emit, noop_emit, db)
+            assert unk["found"] is False, f"Expected {unknown_plate} to not match, got {unk}"
+
         # 2. Non-blocking read: search_coldchain_sops -> must retrieve SOP-CC-04
         sop = await execute_tool_call(
             "search_coldchain_sops",
