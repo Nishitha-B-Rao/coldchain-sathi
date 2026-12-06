@@ -34,7 +34,9 @@ coldchain-sathi/
 ├── .env.example                   # Required & optional environment variables
 ├── docker-compose.yml             # PostgreSQL 16 + pgvector local infrastructure
 ├── Dockerfile                     # Multi-stage build (Vite React static + FastAPI on :8080)
-├── deploy.sh                      # Google Cloud Run deployment (--timeout=300 --session-affinity)
+├── deploy.sh                      # Google Cloud Run deployment (Bash / Cloud Shell)
+├── deploy.ps1                     # Google Cloud Run deployment (Windows PowerShell)
+├── deploy.bat                     # Windows wrapper executing deploy.ps1 cleanly
 ├── backend/
 │   ├── requirements.txt           # Python 3.11+ dependencies (fastapi, uvicorn, google-genai, psycopg, etc.)
 │   ├── config.py                  # Validated settings & model configuration
@@ -42,23 +44,26 @@ coldchain-sathi/
 │   ├── rag.py                     # gemini-embedding-2 cross-language embedding & cosine similarity engine
 │   ├── storage.py                 # GCS immutable photo evidence uploader + local backend/evidence/ fallback + SHA-256
 │   ├── seed.py                    # Idempotent schema creation + realistic shipments, cold bays & 8 embedded SOPs
-│   ├── tools.py                   # 3 Non-Blocking Read Tools + Staging + 3 Confirmation-Gated Write Tools
+│   ├── tools.py                   # 3 Non-Blocking Read Tools + Staging + 3 Idempotent Confirmation-Gated Write Tools
 │   ├── live_orchestrator.py       # Gemini 3.8 Live bidirectional session, VAD barge-in, TTFA & cost telemetry
-│   └── main.py                    # FastAPI REST endpoints (/api/*), WebSocket (/ws/live), static SPA & evidence serving
+│   ├── main.py                    # FastAPI REST endpoints (/api/*), WebSocket (/ws/live), static SPA & evidence serving
+│   └── tests/
+│       └── test_coldchain_e2e.py  # Automated end-to-end tool, confirmation gate, idempotency & WebSocket tests
 └── frontend/
     ├── package.json               # React 19 + Vite + TypeScript + Tailwind CSS + Lucide icons
     ├── public/
-    │   └── audio-processor.js     # AudioWorkletProcessor converting mic Float32 -> 16kHz Int16 PCM
+    │   ├── audio-processor.js     # AudioWorkletProcessor converting mic Float32 -> 16kHz Int16 PCM
+    │   └── truck-prop.html        # Responsive external reefer telemetry display view
     └── src/
-        ├── types.ts               # End-to-end TypeScript interfaces for telemetry, shipments, SOPs & QA escalations
+        ├── types.ts               # End-to-end TypeScript interfaces for telemetry, shipments, SOPs, timeline & QA
         ├── hooks/
         │   ├── useAudioStreamer.ts # WebRTC noise-suppressed 16kHz mic capture, 24kHz PCM playback queue & barge-in flush
         │   └── useDockNoise.ts    # Synthesized ambient truck/reefer hub audio for acoustic noise-suppression verification
         ├── components/
         │   ├── TelemetryBar.tsx   # Live TTFA (ms), Avg TTFA, SOP Citation Accuracy, Language badge & Est. Cost (₹)
-        │   ├── DockSupervisorPanel.tsx # 1 FPS webcam + red excursion HUD, Live Mic waveform & Read-Back Confirmation Card
-        │   └── OpsDashboardPanel.tsx   # Active Shipment Card, Grounded SOP Card, Live Action Log (SHA-256) & QA Inbox
-        └── App.tsx                # Split-screen 40% / 60% real-time WebSocket orchestrator
+        │   ├── DockSupervisorPanel.tsx # 30 FPS live webcam + Vision scan, Live Mic waveform & Read-Back Confirmation Card
+        │   └── OpsDashboardPanel.tsx   # 6-Truck Manifest, Grounded SOP Card, Incident Timeline, SHA-256 Log & QA Inbox
+        └── App.tsx                # Split-screen (desktop) & 2-tab (mobile) real-time WebSocket orchestrator
 ```
 
 ---
@@ -100,27 +105,32 @@ coldchain-sathi/
    - `image_url` (`TEXT`), `sha256_hash` (`TEXT`), `transcript_excerpt` (`TEXT`)
    - `status` (`TEXT`, `PENDING_QA_DISPOSITION` | `QUARANTINE_APPROVED` | `HOLD_FOR_INSPECTION`)
    - `qa_officer_notes` (`TEXT`), `created_at_utc` (`TEXT`), `updated_at_utc` (`TEXT`)
+7. **`incident_timeline`**
+   - `seq` (`BIGSERIAL` / `INTEGER PRIMARY KEY AUTOINCREMENT`)
+   - `event_id` (`TEXT`), `shipment_id` (`TEXT`), `stage` (`TEXT`)
+   - `title` (`TEXT`), `detail` (`TEXT`), `created_at_utc` (`TEXT`)
 
 ### 3.2 Seed Records
 - **6 Shipments:** Active arrival `Batch #402` (`KA-19`, `Bay 4`, `Vaccines (mRNA)`, `2–8°C`, `IN_TRANSIT`) + 5 pharma/biologics/dairy shipments (`Batch #405` Insulin Pens, `Batch #409` Rabies Biologics, `Batch #412` Monoclonal Antibodies, `Batch #418` Probiotic Dairy Cultures, `Batch #421` Frozen Plasma).
-- **4 Cold-Storage Bays:** `Bay B2` (`2–8°C`, `AVAILABLE`, `150m`), `Bay B1` (`2–8°C`, `OCCUPIED`, `90m`), `Bay B3` (`2–8°C`, `AVAILABLE`, `280m`), `Bay F1` (`-25 to -15°C`, `AVAILABLE`, `210m`).
+- **4 Cold-Storage Bays:** `Bay B2` (`2–8°C`, `AVAILABLE`, `150m`), `Bay B1` (`2–8°C`, `OCCUPIED`, `90m`), `Bay B3` (`2–8°C`, `AVAILABLE`, `280m`), `Bay F1` (`-25 to -18°C`, `AVAILABLE`, `210m`).
 - **8 English Cold-Chain SOPs:** Including **`SOP-CC-04`** (*Pharmaceutical Excursion >8°C for >15 minutes*), **`SOP-CC-01`** (*Minor Transient Excursion <15 mins*), **`SOP-CC-02`** (*Sub-Zero Freezing Excursion <2°C*), **`SOP-CC-03`** (*Tampered or Broken Security Seal Protocol*), **`SOP-CC-05`** (*Reefer Compressor Failure Transfer*), **`SOP-CC-06`** (*Frozen Biologics -20°C Handling*), **`SOP-CC-07`** (*Dairy & Perishable Excursion*), and **`SOP-CC-08`** (*QA Disposition & Regulatory Audit Trail*).
 
 ---
 
 ## 4. AI Models, RAG & Safety Invariants
 
-1. **Voice & Vision (`gemini-3.8-live`):**
+1. **Voice & Vision (`gemini-3.8-live` + `gemini-3.8-flash`):**
    - Configurable via `GEMINI_LIVE_MODEL` (defaults to `gemini-3.8-live`, with automatic fallback chain to `gemini-2.5-flash-native-audio-preview-12-2025` / `gemini-live-2.5-flash-preview` if the account's regional endpoint requires a fallback alias).
    - Bidirectional streaming: 16 kHz, 16-bit mono PCM input (`audio/pcm;rate=16000`), 1 FPS JPEG frames (`image/jpeg`), 24 kHz mono PCM output, native `input_audio_transcription` and `output_audio_transcription`.
+   - On-demand camera inspection (`POST /api/analyze-frame`): uses `gemini-3.8-flash` structured JSON output to extract live gauge temperature (`°C`), vehicle/batch label, and security seal condition.
 2. **Embeddings (`gemini-embedding-2`):**
    - 768-dimensional normalized embeddings (`output_dimensionality=768`) stored in `pgvector` (`vector(768)`).
    - Cross-language retrieval: Kannada-English / Hinglish spoken context is queried against English SOP vectors and cited with exact `sop_id` and cosine similarity score.
-3. **Read vs. Confirmation-Gated Write Separation:**
-   - **Non-Blocking Read Tools:** `get_shipment_details`, `search_coldchain_sops`, `check_backup_storage` run immediately without blocking speech.
+3. **Read vs. Confirmation-Gated & Idempotent Write Separation:**
+   - **Non-Blocking Read Tools:** `get_shipment_details` (strict state+plate matching, rejecting unregistered trucks), `search_coldchain_sops`, `check_backup_storage` run immediately without blocking speech.
    - **Confirmation-Gated Write Protocol:**
-     - `propose_emergency_plan(...)` stages the pending write plan in session state and illuminates the **Read-Back Confirmation Card** on the Dock Supervisor UI while the agent asks for spoken confirmation in Kannada-English (*"Bay B2 reserve maadi QA ge escalate maadla? Haudu antha confirm maadi."*).
-     - Write tools (`log_excursion_event`, `reserve_storage_bay`, `notify_qa_manager`) require explicit user confirmation (`confirmed=True` verified against staged session state and/or explicit spoken confirmation turn after staging) before executing database writes.
+     - `stage_write_confirmation(...)` stages the pending write plan in session state and illuminates the **Read-Back Confirmation Card** (with `Confirm` and `Cancel` controls) on the Dock Supervisor UI while the agent asks for spoken confirmation in Kannada-English (*"Bay B2 reserve maadi QA ge escalate maadla? Haudu antha confirm maadi."*).
+     - Write tools (`log_excursion_event`, `reserve_storage_bay`, `notify_qa_manager`) are hard-blocked in backend Python session state until confirmed, enforce session-scoped idempotency keys against duplicate execution, and record every milestone in `incident_timeline`.
 4. **Strict Regulatory Safety Boundary:**
    - System prompt + tool responses strictly forbid declaring pharmaceuticals "safe" or "unsafe". Final cargo disposition exclusively resides in the **QA Officer Escalation Inbox** (`PENDING_QA_DISPOSITION` → human QA Officer clicks **Approve Quarantine** or **Hold**).
 

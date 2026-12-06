@@ -32,7 +32,7 @@ flowchart LR
     end
 
     subgraph Persistence["Persistence & Tamper-Evident Audit Layer"]
-        PG["PostgreSQL 16 + pgvector (Shipments, Bays, 8 SOPs, Logs)"]
+        PG["PostgreSQL 16 + pgvector (Shipments, Bays, 8 SOPs, Timeline, QA)"]
         GCS["Google Cloud Storage / Evidence Store (SHA-256 + UTC JPEG)"]
     end
 
@@ -191,8 +191,8 @@ chmod +x deploy.sh
 ./deploy.sh
 ```
 
-**Windows PowerShell:**
+**Windows PowerShell / Command Prompt:**
 ```powershell
-.\deploy.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
 ```
-*(Deploys single-port container `:8080` with `--timeout=300` and `--session-affinity` enabled for stateful WebSockets.)*
+*(Deploys single-port container `:8080` with `--timeout=300`, `--max-instances=1`, and `--session-affinity` enabled for stateful WebSockets.)*

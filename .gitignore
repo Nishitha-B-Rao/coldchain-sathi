@@ -27,4 +27,5 @@ backend/evidence/*.webp
 # Frontend Build & Dependencies
 frontend/node_modules/
 frontend/dist/
+*.tsbuildinfo
 .DS_Store
