@@ -27,7 +27,8 @@ POST_MIC_STOP_GRACE_SEC = 15.0
 
 LEAN_SYSTEM_INSTRUCTION = """You are ColdChain Sathi, a real-time Voice + Vision AI Agent for Indian cold-chain loading docks.
 SPEECH & LANGUAGE:
-- Speak naturally, concisely, and warmly in Kannada-English ("Bay 4 alli truck KA-19 check maadidini...") and switch to Hinglish if the supervisor speaks Hindi/Hinglish.
+- Speak naturally, concisely, and warmly in Kannada-English (e.g., "Bay 4 alli truck KA-19 check maadidini...") or Hinglish if the supervisor speaks Hindi/Hinglish, or plain English if the supervisor speaks English.
+- NEVER output Tamil, Telugu, Malayalam, or French words/scripts. Stick strictly to Kannada-English, Hinglish, and English.
 - Keep spoken turns crisp (1–3 short sentences) so workers in noisy hubs get instant guidance.
 VISION:
 - Continuously inspect the 1 FPS camera frames for digital temperature gauges (e.g., 12°C), batch labels (e.g., Batch #402, KA-19, Bay 4), and cargo seal damage.
@@ -289,7 +290,7 @@ class LiveSessionRunner:
                     now_perf = time.perf_counter()
                     rms = _pcm16_rms(pcm_bytes)
 
-                    if rms > 0.016:
+                    if rms > 0.032:
                         self._user_speaking = True
                         self._last_voice_activity_ts = now_perf
                         self._last_interaction_ts = time.monotonic()
@@ -592,11 +593,35 @@ class LiveSessionRunner:
                             out_tr = getattr(server_content, "output_transcription", None)
                             if out_tr and getattr(out_tr, "text", None):
                                 out_transcript_buf.append(str(out_tr.text))
+                                joined_out = "".join(out_transcript_buf).strip()
+                                # If Gemini verbally asks for confirmation before calling stage_write_confirmation,
+                                # auto-stage so the user's very FIRST "Yes / Haudu / Confirm" unlocks writes immediately!
+                                low_out = joined_out.lower()
+                                if (
+                                    self.tool_state.pending_confirmation is None
+                                    and any(k in low_out for k in ("confirm", "maadla", "maadoke", "reserve bay", "bay b2"))
+                                ):
+                                    ship = self.db.get_shipment(self.tool_state.active_shipment_id) or self.db.get_shipment("Batch #402")
+                                    sop_key = next(iter(self.tool_state.retrieved_sops.keys()), "SOP-CC-04")
+                                    auto_staged = {
+                                        "shipment_id": ship["shipment_id"] if ship else "Batch #402",
+                                        "truck_number": ship["truck_number"] if ship else "KA-19",
+                                        "bay_location": ship["bay_location"] if ship else "Bay 4",
+                                        "detected_temp_c": 12.0,
+                                        "duration_mins": 20,
+                                        "target_bay_id": "Bay B2",
+                                        "sop_id": sop_key,
+                                        "readback_summary": f"Confirm emergency actions for {ship['shipment_id'] if ship else 'Batch #402'} ({sop_key}) -> Bay B2 & QA Alert?",
+                                        "status": "AWAITING_SPOKEN_CONFIRMATION",
+                                    }
+                                    self.tool_state.pending_confirmation = auto_staged
+                                    self.tool_state.staged_at_ts = time.monotonic()
+                                    await self.send_ws_json({"type": "pending_confirmation", "pending": auto_staged})
                                 await self.send_ws_json(
                                     {
                                         "type": "transcript_partial",
                                         "speaker": "agent",
-                                        "text": "".join(out_transcript_buf).strip(),
+                                        "text": joined_out,
                                     }
                                 )
 

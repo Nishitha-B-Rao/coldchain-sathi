@@ -48,19 +48,26 @@ class SessionToolState:
 
     def mark_user_speech_after_staging(self, transcript_hint: str = "") -> bool:
         """
-        Unlocks staged write tools once the supervisor speaks after the read-back card was presented,
-        unless the supervisor cancels ('beda', 'cancel', 'nahi', 'stop', 'don't', 'reject').
+        Unlocks staged write tools once the supervisor speaks after the read-back card was presented
+        (or explicitly speaks an affirmative confirmation phrase), unless explicitly cancelled.
         """
+        lowered = f" {transcript_hint.lower()} "
+        negative_words = ("beda", "cancel", "don't", "do not", "stop action", "reject", "nahi", "mat karo")
+        if any(neg in lowered for neg in negative_words):
+            self.confirmation_unlocked = False
+            return False
+
+        # Explicit spoken confirmation phrases unlock even if Gemini asked verbally right before calling stage tool
+        affirmative_words = (" confirm", " haudu", " yes", " please", " maadi", " go ahead", " haan", " sure", " proceed")
+        if transcript_hint and any(aff in lowered for aff in affirmative_words) and self.retrieved_sops:
+            self.confirmation_unlocked = True
+            return True
+
         if self.pending_confirmation is None:
             return False
         if self.pending_confirmation.get("status") in {"CANCELLED", "CONFIRMED_AND_EXECUTED"}:
             return self.confirmation_unlocked
 
-        lowered = transcript_hint.lower()
-        negative_words = ("beda", "cancel", "don't", "do not", "stop action", "reject", "nahi", "mat karo")
-        if any(neg in lowered for neg in negative_words):
-            self.confirmation_unlocked = False
-            return False
         if time.monotonic() - self.staged_at_ts >= 0.4:
             self.confirmation_unlocked = True
             return True

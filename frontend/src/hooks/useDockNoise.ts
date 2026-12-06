@@ -26,7 +26,7 @@ export function useDockNoise() {
 
     const ctx = new AudioContext();
     const masterGain = ctx.createGain();
-    masterGain.gain.value = 0.045; // Subtle dock ambiance that won't drown out speaker output
+    masterGain.gain.value = 0.016; // Audible dock ambiance without bleeding into laptop mic VAD
     masterGain.connect(ctx.destination);
 
     // 1. Filtered brownian/pink ventilation & hub rumble

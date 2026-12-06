@@ -426,8 +426,9 @@ class ColdChainDatabase:
         if not raw:
             return None
 
-        # Check if input contains an explicit Indian vehicle state/plate prefix (e.g. KA-99, DL-01, MH 12)
+        # Check if input contains an explicit Indian vehicle state/plate prefix (e.g. KA-19, DL-01) or spoken shorthand (e.g. "K19" -> KA-19)
         plate_match = re.search(r"\b([A-Za-z]{2})[-\s]?(\d{1,4})\b", raw)
+        short_plate_match = re.search(r"\b([A-Za-z])[-\s]?(\d{1,2})\b", raw) if not plate_match else None
         batch_match = re.search(r"(?:batch\s*#?\s*|#)(\d{2,5})\b", raw, flags=re.IGNORECASE)
         bay_match = re.search(r"\bbay\s*([A-Za-z0-9]+)\b", raw, flags=re.IGNORECASE)
 
@@ -443,13 +444,23 @@ class ColdChainDatabase:
             ):
                 return s
 
-        # 2. If user/camera specified a license plate (like KA-19 or DL-01), require BOTH state code AND number to match!
+        # 2. If user/camera specified a 2-letter license plate (like KA-19 or DL-01), require BOTH state code AND number to match!
         if plate_match and not batch_match:
             norm_plate = f"{plate_match.group(1).upper()}-{int(plate_match.group(2)):02d}"
             raw_plate = f"{plate_match.group(1).upper()}-{plate_match.group(2)}"
             for s in all_shipments:
                 truck_up = s["truck_number"].upper()
                 if truck_up in {norm_plate, raw_plate}:
+                    return s
+            return None
+
+        # 2b. Spoken STT shorthand like "K19" -> matches "KA-19" (first letter + exact number)
+        if short_plate_match and not batch_match and not bay_match:
+            first_ch = short_plate_match.group(1).upper()
+            num_2d = f"{int(short_plate_match.group(2)):02d}"
+            for s in all_shipments:
+                st_code, st_num = s["truck_number"].upper().split("-", 1)
+                if st_code.startswith(first_ch) and st_num == num_2d:
                     return s
             return None
 
